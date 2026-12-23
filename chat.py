@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 
 from PIL import ImageTk
 
+import built
 import icons
 import notes
 
@@ -792,27 +793,45 @@ class Chat:
         return folder
 
     # projects
-    def new_project(self, moving=None):
-        """Ask for a name and a folder; `moving` is a conversation to put in it."""
+    def project_from(self, c):
+        """Make a project out of a chat, from the folder the thing it made is in."""
+        def then(result):
+            found = [] if isinstance(result, Exception) else [folder for folder, share in result if share >= 0.1][:3]
+            self.new_project(c, found)
+        self.run_quietly(lambda: built.folder_of(c.path) if c.path else [], then)
+
+    def new_project(self, moving=None, found=None):
+        """Ask for a name and a folder; `moving` is a conversation to put in it, `found` folders it worked in."""
         base = self.config.get("projects_in") or next((p for p in (HERE.anchor + "Dev",) if os.path.isdir(p)), str(HERE / "projects"))
         box = tk.Toplevel(self.win, bg=BEIGE, padx=14, pady=12)
-        box.title("New project")
+        box.title("Make a project from this chat" if moving else "New project")
         box.transient(self.win)
         box.resizable(False, False)
-        name, folder, own = tk.StringVar(), tk.StringVar(value=base), []
+        name, folder, own, given = tk.StringVar(box), tk.StringVar(box, base), [], [""]
 
         def follow(*_):
             if not own:
                 clean = " ".join(re.sub(r'[<>:"/\\|?*]+', " ", name.get()).split()).strip(" .")
                 folder.set(os.path.join(base, clean) if clean else base)
 
+        def use(path):
+            """An existing folder; the name follows it unless you typed your own."""
+            own.append(True)
+            if not name.get().strip() or name.get() == given[-1]:
+                given.append(os.path.basename(path) or path)
+                name.set(given[-1])
+            folder.set(path)
+
+        def explain(*_):
+            there = os.path.isdir(folder.get())
+            hint.configure(text="Nothing chosen yet." if not name.get().strip() and not own else
+                           "This folder is already there. Nothing in it will be changed or moved." if there else
+                           "This will be a new, empty folder.")
+
         def browse():
             chosen = filedialog.askdirectory(parent=box, title="Which folder is this project in?")
             if chosen:
-                own.append(True)
-                folder.set(os.path.normpath(chosen))
-                if not name.get().strip():
-                    name.set(os.path.basename(folder.get()))
+                use(os.path.normpath(chosen))
 
         def create(_=None):
             if not name.get().strip():
@@ -828,10 +847,23 @@ class Chat:
         tk.Label(box, text="Folder", bg=BEIGE, font=font).grid(row=1, column=0, sticky="w")
         tk.Entry(box, textvariable=folder, width=36, font=font, state="readonly").grid(row=1, column=1, sticky="we", padx=8, pady=4)
         tk.Button(box, text="Choose…", font=font, command=browse).grid(row=1, column=2)
-        tk.Label(box, text="Pick a folder you already have, or leave it and I'll make a new one.", bg=BEIGE, fg="#55553f",
-                 font=("Tahoma", 8)).grid(row=2, column=1, columnspan=2, sticky="w", padx=8)
+        hint = tk.Label(box, bg=BEIGE, fg="#55553f", font=("Tahoma", 8))
+        hint.grid(row=2, column=1, columnspan=2, sticky="w", padx=8)
+        folder.trace_add("write", explain)
+        name.trace_add("write", explain)
+        if moving:
+            words = ("Already made? This chat worked in:" if found else
+                     "I couldn't tell where this one was made. If it has a folder, press Choose.")
+            tk.Label(box, text=words, bg=BEIGE, font=font).grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            for i, path in enumerate(found or ()):
+                tk.Radiobutton(box, text=path + ("   (most of the work)" if i == 0 and len(found) > 1 else ""), value=path, variable=folder,
+                               command=lambda path=path: use(path), bg=BEIGE, activebackground=BEIGE, font=font, anchor="w",
+                               justify="left", wraplength=520).grid(row=4 + i, column=0, columnspan=3, sticky="w", padx=8)
+            if found:
+                use(found[0])
+        explain()
         row = tk.Frame(box, bg=BEIGE)
-        row.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        row.grid(row=9, column=0, columnspan=3, sticky="e", pady=(10, 0))
         tk.Button(row, text="Create", width=9, font=("Tahoma", 9, "bold"), command=create).pack(side="left", padx=5)
         tk.Button(row, text="Cancel", width=9, font=font, command=box.destroy).pack(side="left")
         entry.bind("<Return>", create)
@@ -854,7 +886,14 @@ class Chat:
         projects.append({"name": " ".join(name.split()), "folder": folder, "made": time.time()})
         self.save()
         if moving:
+            self.fill_tree()
             self.file_under(moving, folder)
+            if self.is_finished(moving):
+                self.finish(moving, False)
+            node = "p:" + folder.lower()
+            if self.tree.exists(node):
+                self.tree.item(node, open=True)
+                self.tree.see(node)
         else:
             self.fill_tree()
             self.select(Conversation(folder))
@@ -910,7 +949,7 @@ class Chat:
         if "~" not in self.names and here != "~":
             menu.add_command(label=NO_PROJECT, command=lambda: self.file_under(c, "~"))
         menu.add_separator()
-        menu.add_command(label="New project…", command=lambda: self.new_project(c))
+        menu.add_command(label="Make a project from this chat…", command=lambda: self.project_from(c))
 
     def move_menu(self, x, y):
         if not hasattr(self, "names"):
@@ -927,6 +966,7 @@ class Chat:
             self.select(target)
             move = tk.Menu(menu, tearoff=False)
             self.project_choices(move, target)
+            menu.add_command(label="Make a project from this chat…", command=lambda: self.project_from(target))
             menu.add_cascade(label="Move to project", menu=move)
             self.fresh_choices(menu, target)
             if target.sid:
