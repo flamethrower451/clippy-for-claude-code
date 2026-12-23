@@ -1,6 +1,6 @@
 # Clippy for Claude Code
 
-The Office paperclip, back on your Windows desktop and acting out what [Claude Code](https://claude.com/claude-code) is doing. He reads when Claude reads, types when it types, and tells you when it needs you.
+Microsoft's Office paperclip, back on your Windows desktop and acting out what [Claude Code](https://claude.com/claude-code) is doing. He reads when Claude reads, types when it types, and tells you when it needs you.
 
 ![Clippy's moves](All%20of%20Clippys%20moves.gif)
 
@@ -59,4 +59,4 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 
 ## Credits
 
-A fan project, not affiliated with or endorsed by Microsoft or Anthropic. Clippy (Clippit) and his original artwork belong to Microsoft.
+**Clippy (Clippit) and his original artwork were created for Microsoft Office and belong to Microsoft.** The added moves here are built from that artwork. This is a free, unofficial fan project, not affiliated with, sponsored or endorsed by Microsoft or Anthropic. If you hold rights to anything here and want it taken down, please open an issue.
