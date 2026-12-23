@@ -856,6 +856,13 @@ class Chat:
 
     def dictate(self):
         """Open Windows' own voice typing in the message box, as Windows key + H does."""
+        if not self.config.get("mic_noted"):
+            if not messagebox.askokcancel("Clippy", "This is Windows' voice typing, not the dictation in the Claude app. It may not work as well, "
+                                          "especially with names and coding words, so check the text before you send it.\n\n"
+                                          "Windows sends your voice to Microsoft to turn it into text.\n\nI'll only say this once.", parent=self.win):
+                return
+            self.config["mic_noted"] = True
+            self.save()
         self.entry.focus_force()
         self.win.update_idletasks()
         for code, up in ((0x5B, 0), (0x48, 0), (0x48, 2), (0x5B, 2)):
