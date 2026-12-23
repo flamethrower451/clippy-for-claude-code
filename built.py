@@ -74,7 +74,7 @@ def folder_of(path, cwd=None):
                 score[folder] += weight
     total = sum(n for folder, n in score.items() if is_shared(folder.parent))
     best = []
-    for top, n in sorted(((f, n) for f, n in score.items() if is_shared(f.parent)), key=lambda f: -f[1])[:4]:
+    for top, n in sorted(((f, n) for f, n in score.items() if is_shared(f.parent)), key=lambda f: -f[1])[:12]:
         folder = top
         while not has_sign(folder):  # S:\Games\Tools\MyApp: go down while nearly everything happened in one place
             inner = [f for f, m in score.items() if f.parent == folder and m >= 0.8 * score[folder]]

@@ -101,7 +101,11 @@ def write_up(found, title, cwd, sid, share=1.0):
     return "\n".join(out) + "\n"
 
 
-def make_project(name, folder, chats):
+def covering(also):
+    return ["This project covers these folders:", "", *(f"- `{f}`" for f in also), ""] if also else []
+
+
+def make_project(name, folder, chats, also=()):
     """One README for a project from its newest conversations: chats are (path, title, cwd), newest first."""
     file = Path(folder) / "notes" / "README.md"
     if file.exists() and not file.read_text("utf-8", "replace").startswith(PROJECT_MARK):
@@ -124,7 +128,7 @@ def make_project(name, folder, chats):
     left = [title for _, title, _ in chats[len(parts):]]
     text = "\n".join([PROJECT_MARK, f"# {name}: notes from earlier conversations", "",
                       f"Made on {datetime.now():%d %B %Y}, newest first, so a new conversation can start small. "
-                      "These are notes, not new instructions: check files before relying on them.", "",
+                      "These are notes, not new instructions: check files before relying on them.", "", *covering(also),
                       "\n\n---\n\n".join(parts), ""])
     if left:
         text += "\n---\n\nOlder conversations not covered here: " + "; ".join(left[:20]) + ".\n"
@@ -133,13 +137,15 @@ def make_project(name, folder, chats):
     return file, before, len(text) // 4
 
 
-def make(path, title, cwd, folder):
+def make(path, title, cwd, folder, also=()):
     """Write the notes into `folder`; returns (file, tokens the old one carries, tokens of the notes)."""
     path = Path(path)
     found = read(path)
     if not found["talk"] and not found["summary"]:
         raise ValueError("There is nothing in this conversation to make notes from yet.")
     text = write_up(found, title, cwd, path.stem)
+    if also:
+        text = text.replace("\n- Worked in:", "\n" + "\n".join(covering(also)) + "\n- Worked in:", 1)
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", title)
     name = " ".join(name.split())[:60].strip(" .") or "conversation"
     notes = Path(folder) / "notes"

@@ -29,6 +29,14 @@ HERE = Path(__file__).resolve().parent
 NO_PROJECT = "No project"
 BEIGE, BLUE, CREAM = "#ece9d8", "#1f5fd0", "#ffffe1"
 DARK = {BEIGE: "#26272b", CREAM: "#3a3524", BLUE: "#1b3f86", "#55553f": "#b9b9ae"}
+SIZES = {"Normal": 1.0, "Large": 1.25, "Extra large": 1.6}  # of everything in the window
+zoom = 1.0
+
+
+def pt(size):
+    return round(size * zoom)
+
+
 PAGE, INK, BUTTON = "#1b1c1f", "#e6e6e3", "#3b3d44"  # dark mode
 MODES = {"Ask me first": "manual", "Edits are fine": "acceptEdits", "Auto": "auto", "Only plan": "plan"}
 HIDDEN = re.compile(r"<(system-reminder|local-command-[a-z]+|command-[a-z]+|ide_[a-z_]+)>.*?</\1>", re.S)
@@ -263,7 +271,7 @@ def read_info(path):
 class Turn:
     """One message and everything Claude does to answer it."""
 
-    def __init__(self, exe, conversation, text, mode, fork, events):
+    def __init__(self, exe, conversation, text, mode, fork, events, also=()):
         self.conversation, self.events = conversation, events
         self.stopped = False
         args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -272,6 +280,8 @@ class Turn:
             args += ["--resume", conversation.sid]
             if fork:
                 args += ["--fork-session", "--name", conversation.title]
+        if also:
+            args += ["--add-dir", *also]
         self.lock = threading.Lock()
         self.process = subprocess.Popen(
             args, cwd=conversation.cwd, env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -426,8 +436,22 @@ class Chat:
         self.fill_tree()
         if c:
             self.select(c)
+            self.root.after(150, lambda: self.text.winfo_exists() and self.text.see("end"))
         if not shown:
             self.win.withdraw()
+
+    def set_size(self, name):
+        self.config["chat_size"] = name
+        self.save()
+        self.pictures = {}
+        self.restyle()
+
+    def set_order(self, by_name):
+        self.config["by_name"] = by_name
+        self.save()
+        if self.win:
+            self.sort_button.configure(text="Sort: A–Z" if by_name else "Sort: newest")
+            self.fill_tree()
 
     def switch_dark(self):
         self.config["dark"] = not self.dark
@@ -435,17 +459,19 @@ class Chat:
         self.restyle()
 
     def build(self):
+        global zoom
+        zoom = SIZES.get(self.config.get("chat_size"), 1.0)
         self.win = win = tk.Toplevel(self.root, bg=BEIGE)
         win.title("Clippy")
         size, x, y = re.fullmatch(r"(\d+x\d+)\+(-?\d+)\+(-?\d+)", self.config.get("chat") or "900x620+200+120").groups()
         left, top, wide, high = (ctypes.windll.user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         on_screen = left - 100 < int(x) < left + wide - 200 and top - 20 < int(y) < top + high - 100
         win.geometry(f"{size}+{x}+{y}" if on_screen else size)
-        win.minsize(620, 400)
+        win.minsize(round(620 * zoom ** 1.3), round(400 * zoom))
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
         win.bind("<FocusIn>", lambda e: self.seen())
-        k = win.winfo_fpixels("1i") / 96
+        k = win.winfo_fpixels("1i") / 96 * zoom
         style = ttk.Style(win)
         # Windows' own look ignores colours, so the list and scrollbars borrow plain parts from another theme.
         for part in ("Treeview.field", "Vertical.Scrollbar.trough", "Vertical.Scrollbar.thumb"):
@@ -453,7 +479,7 @@ class Chat:
                 style.element_create("Clippy." + part, "from", "clam")
         tree, bar = ("Dark.Clippy.Treeview", "Dark.Clippy.Vertical.TScrollbar") if self.dark else ("Clippy.Treeview", "Vertical.TScrollbar")
         bar_style = bar
-        style.configure(tree, font=("Tahoma", 9), rowheight=round(22 * k))
+        style.configure(tree, font=("Tahoma", pt(9)), rowheight=round(25 * k))
         if self.dark:
             style.layout(tree, [("Clippy.Treeview.field", {"sticky": "nswe", "children": [("Treeview.treearea", {"sticky": "nswe"})]})])
             style.configure(tree, background=PAGE, fieldbackground=PAGE, foreground=INK, bordercolor="#44464d",
@@ -467,19 +493,19 @@ class Chat:
 
         header = tk.Frame(win, bg=BLUE)
         header.pack(fill="x")
-        self.heading = tk.Label(header, bg=BLUE, fg="white", font=("Tahoma", 11, "bold"), anchor="w", padx=10, pady=6)
-        look = tk.Button(header, text="Light" if self.dark else "Dark", font=("Tahoma", 9), command=self.switch_dark)
+        self.heading = tk.Label(header, bg=BLUE, fg="white", font=("Tahoma", pt(11), "bold"), anchor="w", padx=10, pady=6)
+        look = tk.Button(header, text="Light" if self.dark else "Dark", font=("Tahoma", pt(9)), command=self.switch_dark)
         look.pack(side="right", padx=(0, 6), pady=4)
         for text, command in (("Upload to GitHub…", lambda x, y: self.upload_project(self.current.project[0])), ("Fresh start…", self.fresh_menu), ("Move to project…", self.move_menu)):
-            button = tk.Button(header, text=text, font=("Tahoma", 9))
+            button = tk.Button(header, text=text, font=("Tahoma", pt(9)))
             button.configure(command=lambda b=button, c=command: c(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
             button.pack(side="right", padx=(0, 6), pady=4)
         self.heading.pack(side="left", fill="x", expand=True)
 
         self.banner = tk.Frame(win, bg=CREAM, highlightbackground="#c8b560", highlightthickness=1)
-        self.banner_text = tk.Label(self.banner, bg=CREAM, font=("Tahoma", 9), justify="left", anchor="w", wraplength=round(560 * k))
+        self.banner_text = tk.Label(self.banner, bg=CREAM, font=("Tahoma", pt(9)), justify="left", anchor="w", wraplength=round(560 * k))
         self.banner_text.pack(side="left", padx=10, pady=8, fill="x", expand=True)
-        self.banner_button = tk.Button(self.banner, text="Sign in", font=("Tahoma", 9), command=self.sign_in)
+        self.banner_button = tk.Button(self.banner, text="Sign in", font=("Tahoma", pt(9)), command=self.sign_in)
         self.banner_button.pack(side="right", padx=10)
 
         self.panes = panes = tk.PanedWindow(win, orient="horizontal", bg=BEIGE, sashwidth=6, bd=0)
@@ -487,8 +513,11 @@ class Chat:
         left = tk.Frame(panes, bg=BEIGE)
         bar = tk.Frame(left, bg=BEIGE)
         bar.pack(fill="x", pady=(0, 5))
-        tk.Button(bar, text="New chat", font=("Tahoma", 9), command=self.new_chat).pack(side="left")
-        tk.Button(bar, text="New project…", font=("Tahoma", 9), command=self.new_project).pack(side="left", padx=5)
+        tk.Button(bar, text="New chat", font=("Tahoma", pt(9)), command=self.new_chat).pack(side="left")
+        tk.Button(bar, text="New project…", font=("Tahoma", pt(9)), command=self.new_project).pack(side="left", padx=5)
+        self.sort_button = tk.Button(bar, text="Sort: A–Z" if self.config.get("by_name") else "Sort: newest", font=("Tahoma", pt(9)),
+                                     command=lambda: self.set_order(not self.config.get("by_name")))
+        self.sort_button.pack(side="left")
         holder = tk.Frame(left)
         holder.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(holder, show="tree", selectmode="browse", style=tree)
@@ -496,54 +525,54 @@ class Chat:
         self.tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.tree.pack(side="left", fill="both", expand=True)
-        self.tree.tag_configure("project", font=("Tahoma", 9, "bold"))
-        self.tree.tag_configure("unread", font=("Tahoma", 9, "bold"), foreground="#8db8ff" if self.dark else BLUE)
+        self.tree.tag_configure("project", font=("Tahoma", pt(9), "bold"))
+        self.tree.tag_configure("unread", font=("Tahoma", pt(9), "bold"), foreground="#8db8ff" if self.dark else BLUE)
         self.tree.tag_configure("newest", background="#1d4a29" if self.dark else "#cdf0c8", foreground="#a9f0b4" if self.dark else "#14571f",
-                                font=("Tahoma", 9, "bold"))
-        self.tree.tag_configure("bar", foreground="#55575f" if self.dark else "#b9b6a4", font=("Tahoma", 5))
-        self.tree.tag_configure("finished", foreground="#6fae7c" if self.dark else "#3f7d4c", font=("Tahoma", 9, "bold italic"))
-        self.tree.tag_configure("finished chat", foreground="#7d7f86" if self.dark else "#8f8f86", font=("Tahoma", 8, "italic"))
+                                font=("Tahoma", pt(9), "bold"))
+        self.tree.tag_configure("bar", foreground="#55575f" if self.dark else "#b9b6a4", font=("Tahoma", pt(5)))
+        self.tree.tag_configure("finished", foreground="#6fae7c" if self.dark else "#3f7d4c", font=("Tahoma", pt(9), "bold italic"))
+        self.tree.tag_configure("finished chat", foreground="#7d7f86" if self.dark else "#8f8f86", font=("Tahoma", pt(8), "italic"))
         self.tree.tag_configure("older", foreground="#7d7f86" if self.dark else "#8f8f86")
         self.tree.bind("<<TreeviewSelect>>", self.picked)
         self.tree.bind("<Button-3>", self.tree_menu)
         self.tree.bind("<ButtonPress-1>", lambda e: setattr(self, "carrying", self.tree.identify_row(e.y)))
         self.tree.bind("<B1-Motion>", self.carry)
         self.tree.bind("<ButtonRelease-1>", self.drop)
-        panes.add(left, width=round(260 * k), minsize=round(170 * k))
+        panes.add(left, width=round(285 * k), minsize=round(170 * k))
 
         right = tk.Frame(panes, bg=BEIGE)
         foot = tk.Frame(right, bg=BEIGE)
         foot.pack(side="bottom", fill="x")
-        self.state_label = tk.Label(foot, bg=BEIGE, fg="#55553f", font=("Tahoma", 8), anchor="w")
+        self.state_label = tk.Label(foot, bg=BEIGE, fg="#55553f", font=("Tahoma", pt(8)), anchor="w")
         self.state_label.pack(side="left", fill="x", expand=True)
         self.mode = tk.StringVar(value=self.config.get("mode") if self.config.get("mode") in MODES else "Ask me first")
         box = tk.OptionMenu(foot, self.mode, *MODES, command=lambda _: (self.config.update(mode=self.mode.get()), self.save()))
-        box.configure(font=("Tahoma", 8), width=13, bg=BEIGE, highlightthickness=0, pady=1)
+        box.configure(font=("Tahoma", pt(8)), width=13, bg=BEIGE, highlightthickness=0, pady=1)
         box.pack(side="right")
-        tk.Label(foot, text="Permissions:", bg=BEIGE, font=("Tahoma", 8)).pack(side="right", padx=4)
+        tk.Label(foot, text="Permissions:", bg=BEIGE, font=("Tahoma", pt(8))).pack(side="right", padx=4)
         write = tk.Frame(right, bg=BEIGE)
         write.pack(side="bottom", fill="x", pady=5)
-        self.button = tk.Button(write, text="Send", width=8, font=("Tahoma", 9, "bold"), command=self.send)
+        self.button = tk.Button(write, text="Send", width=8, font=("Tahoma", pt(9), "bold"), command=self.send)
         self.button.pack(side="right", fill="y", padx=(5, 0))
-        self.entry = tk.Text(write, height=3, font=("Tahoma", 10), wrap="word", relief="solid", bd=1, padx=6, pady=5, undo=True)
+        self.entry = tk.Text(write, height=3, font=("Tahoma", pt(10)), wrap="word", relief="solid", bd=1, padx=6, pady=5, undo=True)
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<Return>", self.enter)
         self.ask_frame = tk.Frame(right, bg=CREAM, highlightbackground="#c8b560", highlightthickness=1)
         self.body = body = tk.Frame(right)
         body.pack(side="top", fill="both", expand=True)
-        self.text = text = tk.Text(body, font=("Tahoma", 10), wrap="word", state="disabled", relief="solid", bd=1,
+        self.text = text = tk.Text(body, font=("Tahoma", pt(10)), wrap="word", state="disabled", relief="solid", bd=1,
                                    padx=12, pady=8, spacing3=3, cursor="arrow")
         scroll = ttk.Scrollbar(body, style=bar_style, command=text.yview)
         text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         text.pack(side="left", fill="both", expand=True)
-        text.tag_configure("who_you", font=("Tahoma", 9, "bold"), foreground="#8db8ff" if self.dark else BLUE, spacing1=12)
-        text.tag_configure("who_claude", font=("Tahoma", 9, "bold"), foreground="#ec9270" if self.dark else "#c15f3c", spacing1=12)
-        text.tag_configure("tool", font=("Tahoma", 8), foreground="#85857a", lmargin1=8, lmargin2=16)
+        text.tag_configure("who_you", font=("Tahoma", pt(9), "bold"), foreground="#8db8ff" if self.dark else BLUE, spacing1=12)
+        text.tag_configure("who_claude", font=("Tahoma", pt(9), "bold"), foreground="#ec9270" if self.dark else "#c15f3c", spacing1=12)
+        text.tag_configure("tool", font=("Tahoma", pt(8)), foreground="#85857a", lmargin1=8, lmargin2=16)
         text.tag_configure("error", foreground="#ff8a8a" if self.dark else "#b00020")
-        text.tag_configure("bold", font=("Tahoma", 10, "bold"))
-        text.tag_configure("title", font=("Tahoma", 11, "bold"), spacing1=6)
-        text.tag_configure("code", font=("Consolas", 10), background="#2c2e34" if self.dark else "#f1f1ec")
+        text.tag_configure("bold", font=("Tahoma", pt(10), "bold"))
+        text.tag_configure("title", font=("Tahoma", pt(11), "bold"), spacing1=6)
+        text.tag_configure("code", font=("Consolas", pt(10)), background="#2c2e34" if self.dark else "#f1f1ec")
         text.tag_configure("hint", foreground="#85857a", justify="center", spacing1=40)
         panes.add(right, minsize=round(330 * k))
         if self.dark:
@@ -668,6 +697,8 @@ class Chat:
         groups = {key: [c for c in members if not self.is_finished(c)] for key, members in groups.items()}
         order = sorted((((key, names[key]), members) for key, members in groups.items() if members or key in made),
                        key=lambda g: -max([c.when for c in g[1]] + [made.get(g[0][0], 0)]))
+        if self.config.get("by_name"):
+            order.sort(key=lambda g: (g[0][0] == "~", [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", g[0][1].casefold())]))
         latest = max((c for _, members in order for c in members), key=lambda c: c.when, default=None)
         rows, self.nodes = [], {}
 
@@ -735,7 +766,7 @@ class Chat:
         if not icon:
             return ""
         if icon not in self.pictures:
-            size = round(16 * self.root.winfo_fpixels("1i") / 96)
+            size = round(19 * zoom * self.root.winfo_fpixels("1i") / 96)
             key = icon[2:]
             made = icons.dot(size, icons.GREEN if icon == "dot" else None) if icon in ("dot", "blank") else \
                 icons.project(key, self.names.get(key, ""), self.folders.get(key, key), size)
@@ -792,11 +823,39 @@ class Chat:
             os.makedirs(folder, exist_ok=True)
         return folder
 
+    def also(self, key):
+        """The other folders a project covers."""
+        known = next((p for p in self.config.get("projects", []) if p["folder"].lower() == key), {})
+        return known.get("also", [])
+
+    def also_for(self, c):
+        """Folders Claude should be able to reach in this chat, besides the one it works in."""
+        key = c.project[0]
+        also = self.also(key)
+        folders = [self.folders.get(key, key), *also] if also else []
+        return [f for f in folders if os.path.isdir(f) and f.lower() != c.cwd.lower().rstrip("\\/")]
+
+    def cover(self, key, folder, on=True):
+        """Add a folder to what a project covers, or take it out."""
+        projects = self.config["projects"]
+        known = next((p for p in projects if p["folder"].lower() == key), None)
+        if not known:
+            known = {"name": self.names.get(key, ""), "folder": self.folders.get(key, key)}
+            projects.append(known)
+        known["also"] = [f for f in known.get("also", []) if f.lower() != folder.lower()] + ([folder] if on and folder.lower() != key else [])
+        self.save()
+        self.fill_tree()
+
+    def add_cover(self, key):
+        folder = filedialog.askdirectory(parent=self.win, title="Which other folder does this project cover?")
+        if folder:
+            self.cover(key, os.path.normpath(folder))
+
     # projects
     def project_from(self, c):
         """Make a project out of a chat, from the folder the thing it made is in."""
         def then(result):
-            found = [] if isinstance(result, Exception) else [folder for folder, share in result if share >= 0.1][:3]
+            found = [] if isinstance(result, Exception) else [f for f in result if f[1] >= 0.04][:8]
             self.new_project(c, found)
         self.run_quietly(lambda: built.folder_of(c.path) if c.path else [], then)
 
@@ -808,6 +867,7 @@ class Chat:
         box.transient(self.win)
         box.resizable(False, False)
         name, folder, own, given = tk.StringVar(box), tk.StringVar(box, base), [], [""]
+        several, ticks = tk.BooleanVar(box, False), []
 
         def follow(*_):
             if not own:
@@ -817,12 +877,32 @@ class Chat:
         def use(path):
             """An existing folder; the name follows it unless you typed your own."""
             own.append(True)
+            several.set(False)
+            tick()
             if not name.get().strip() or name.get() == given[-1]:
                 given.append(os.path.basename(path) or path)
                 name.set(given[-1])
             folder.set(path)
 
+        def together():
+            """One project for several folders: it gets a small folder of its own, for its notes and chats."""
+            own.clear()
+            several.set(True)
+            folder.set("")
+            if not name.get().strip() or name.get() == given[-1]:
+                given.append((moving.title or "").removeprefix("↪ "))
+                name.set(given[-1])
+            follow()
+            tick()
+
+        def tick():
+            for box_, _, _ in ticks:
+                box_.configure(state="normal" if several.get() else "disabled")
+
         def explain(*_):
+            if several.get():
+                hint.configure(text="Its notes and new chats go here. The folders you tick stay where they are.")
+                return
             there = os.path.isdir(folder.get())
             hint.configure(text="Nothing chosen yet." if not name.get().strip() and not own else
                            "This folder is already there. Nothing in it will be changed or moved." if there else
@@ -836,18 +916,22 @@ class Chat:
         def create(_=None):
             if not name.get().strip():
                 return entry.focus_set()
-            if self.add_project(name.get(), folder.get(), moving, box):
+            also = [path for _, on, path in ticks if on.get()] if several.get() else []
+            if several.get() and not also:
+                hint.configure(text="Tick at least one folder it covers.")
+                return None
+            if self.add_project(name.get(), folder.get(), moving, box, also):
                 box.destroy()
 
         name.trace_add("write", follow)
-        font = ("Tahoma", 9)
+        font = ("Tahoma", pt(9))
         tk.Label(box, text="Name", bg=BEIGE, font=font).grid(row=0, column=0, sticky="w")
         entry = tk.Entry(box, textvariable=name, width=46, font=font)
         entry.grid(row=0, column=1, columnspan=2, sticky="we", padx=(8, 0), pady=4)
         tk.Label(box, text="Folder", bg=BEIGE, font=font).grid(row=1, column=0, sticky="w")
         tk.Entry(box, textvariable=folder, width=36, font=font, state="readonly").grid(row=1, column=1, sticky="we", padx=8, pady=4)
         tk.Button(box, text="Choose…", font=font, command=browse).grid(row=1, column=2)
-        hint = tk.Label(box, bg=BEIGE, fg="#55553f", font=("Tahoma", 8))
+        hint = tk.Label(box, bg=BEIGE, fg="#55553f", font=("Tahoma", pt(8)))
         hint.grid(row=2, column=1, columnspan=2, sticky="w", padx=8)
         folder.trace_add("write", explain)
         name.trace_add("write", explain)
@@ -855,16 +939,31 @@ class Chat:
             words = ("Already made? This chat worked in:" if found else
                      "I couldn't tell where this one was made. If it has a folder, press Choose.")
             tk.Label(box, text=words, bg=BEIGE, font=font).grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
-            for i, path in enumerate(found or ()):
+            look = dict(bg=BEIGE, activebackground=BEIGE, font=font, anchor="w", justify="left", wraplength=round(520 * zoom))
+            top = [path for path, share in found or () if share >= 0.1][:3] or [path for path, _ in found or ()][:1]
+            at = 4
+            for i, path in enumerate(top):
                 tk.Radiobutton(box, text=path + ("   (most of the work)" if i == 0 and len(found) > 1 else ""), value=path, variable=folder,
-                               command=lambda path=path: use(path), bg=BEIGE, activebackground=BEIGE, font=font, anchor="w",
-                               justify="left", wraplength=520).grid(row=4 + i, column=0, columnspan=3, sticky="w", padx=8)
-            if found:
-                use(found[0])
+                               command=lambda path=path: use(path), **look).grid(row=at, column=0, columnspan=3, sticky="w", padx=8)
+                at += 1
+            if found and len(found) > 1:
+                pick = tk.Radiobutton(box, text="More than one: make a single project that covers these", value=True, variable=several,
+                                      command=together, **look)
+                pick.grid(row=at, column=0, columnspan=3, sticky="w", padx=8, pady=(6, 0))
+                for i, (path, share) in enumerate(found):
+                    on = tk.BooleanVar(box, share >= 0.06)
+                    one = tk.Checkbutton(box, text=path, variable=on, **look)
+                    one.grid(row=at + 1 + i, column=0, columnspan=3, sticky="w", padx=30)
+                    ticks.append((one, on, path))
+                tick()
+            if found and len(found) > 1 and found[0][1] < 0.3:
+                together()  # no folder stands out
+            elif top:
+                use(top[0])
         explain()
         row = tk.Frame(box, bg=BEIGE)
-        row.grid(row=9, column=0, columnspan=3, sticky="e", pady=(10, 0))
-        tk.Button(row, text="Create", width=9, font=("Tahoma", 9, "bold"), command=create).pack(side="left", padx=5)
+        row.grid(row=30, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        tk.Button(row, text="Create", width=9, font=("Tahoma", pt(9), "bold"), command=create).pack(side="left", padx=5)
         tk.Button(row, text="Cancel", width=9, font=font, command=box.destroy).pack(side="left")
         entry.bind("<Return>", create)
         box.bind("<Escape>", lambda e: (box.destroy(), "break")[1])
@@ -874,7 +973,7 @@ class Chat:
         entry.focus_set()
         return box
 
-    def add_project(self, name, folder, moving=None, parent=None):
+    def add_project(self, name, folder, moving=None, parent=None, also=()):
         folder = os.path.normpath(folder)
         try:
             os.makedirs(folder, exist_ok=True)
@@ -883,7 +982,7 @@ class Chat:
             return False
         projects = self.config.setdefault("projects", [])
         projects[:] = [p for p in projects if p["folder"].lower() != folder.lower()]
-        projects.append({"name": " ".join(name.split()), "folder": folder, "made": time.time()})
+        projects.append({"name": " ".join(name.split()), "folder": folder, "made": time.time(), "also": list(also)})
         self.save()
         if moving:
             self.fill_tree()
@@ -987,6 +1086,13 @@ class Chat:
                 menu.add_command(label="Upload to GitHub…", command=lambda: self.upload_project(key))
                 menu.add_separator()
                 menu.add_command(label="Rename…", command=lambda: self.rename_project(key))
+                covers = tk.Menu(menu, tearoff=False)
+                for extra in self.also(key):
+                    covers.add_command(label=f"Take out  {extra}", command=lambda extra=extra: self.cover(key, extra, False))
+                if self.also(key):
+                    covers.add_separator()
+                covers.add_command(label="Add a folder…", command=lambda: self.add_cover(key))
+                menu.add_cascade(label="Other folders it covers", menu=covers)
                 menu.add_command(label="Choose icon…", command=lambda: self.choose_icon(key))
                 if icons.chosen(key).exists():
                     menu.add_command(label="Use the automatic icon", command=lambda: self.reset_icon(key))
@@ -1047,7 +1153,7 @@ class Chat:
             self.conversations.append(new)
             self.fill_tree()
             self.select(new)
-        self.run_quietly(lambda: notes.make_project(name, folder, chats), then)
+        self.run_quietly(lambda: notes.make_project(name, folder, chats, self.also(key)), then)
 
     # sharing
     def upload_project(self, key):
@@ -1057,11 +1163,15 @@ class Chat:
             messagebox.showinfo("Clippy", "Pick a project with a folder first. This chat isn't in one.", parent=self.win)
             return None
         shown = getattr(self, "names", {}).get(key) or os.path.basename(folder)
+        if self.also(key):
+            messagebox.showinfo("Clippy", f"{shown} covers several folders, and GitHub wants one project at a time. "
+                                          "Make a project for the one you want to upload, then upload that.", parent=self.win)
+            return None
         box = tk.Toplevel(self.win, bg=BEIGE, padx=14, pady=12)
         box.title("Upload to GitHub")
         box.transient(self.win)
         box.resizable(False, False)
-        font = ("Tahoma", 9)
+        font = ("Tahoma", pt(9))
         name = tk.StringVar(box, re.sub(r"[^A-Za-z0-9._-]+", "-", shown).strip("-.") or "project")
         seen = tk.StringVar(box, "private")
         tk.Label(box, text=f"Claude will get {folder} ready and put it on GitHub.\nIt shows you what will go up and asks before uploading.",
@@ -1092,7 +1202,7 @@ class Chat:
 
         row = tk.Frame(box, bg=BEIGE)
         row.pack(anchor="e", pady=(12, 0))
-        tk.Button(row, text="Start", width=9, font=("Tahoma", 9, "bold"), command=lambda: begin(False),
+        tk.Button(row, text="Start", width=9, font=("Tahoma", pt(9), "bold"), command=lambda: begin(False),
                   state="normal" if self.signed_in else "disabled").pack(side="left")
         tk.Button(row, text="Start in the Claude app", font=font, command=lambda: begin(True)).pack(side="left", padx=5)
         tk.Button(row, text="Cancel", width=9, font=font, command=box.destroy).pack(side="left")
@@ -1138,7 +1248,7 @@ class Chat:
                 self.conversations.append(new)
                 self.fill_tree()
                 self.select(new)
-        self.run_quietly(lambda: notes.make(c.path, title, c.cwd, folder), then)
+        self.run_quietly(lambda: notes.make(c.path, title, c.cwd, folder, self.also(key)), then)
 
     def select(self, c):
         if self.current:
@@ -1257,7 +1367,7 @@ class Chat:
         c.title, c.when = c.title or " ".join(words.split())[:60], time.time()
         c.items.append(("you", words))
         try:
-            c.turn = Turn(self.exe, c, words, MODES[self.mode.get()], fork, self.events)
+            c.turn = Turn(self.exe, c, words, MODES[self.mode.get()], fork, self.events, self.also_for(c))
         except OSError as error:
             c.items.append(("error", f"I couldn't start Claude Code: {error}"))
             return self.show()
@@ -1362,7 +1472,7 @@ class Chat:
             detail = json.dumps(args, indent=2, ensure_ascii=False)
         self.ask_label(titles.get(name, f"Claude wants to use {tool_line(name, {})}:"))
         box = tk.Text(self.ask_frame, height=min(12, max(2, detail.count("\n") + 1 + len(detail) // 90)),
-                      font=("Consolas", 9), wrap="word", relief="solid", bd=1, padx=6, pady=4)
+                      font=("Consolas", pt(9)), wrap="word", relief="solid", bd=1, padx=6, pady=4)
         box.insert("1.0", detail)
         box.configure(state="disabled")
         box.pack(fill="x", padx=10)
@@ -1372,14 +1482,14 @@ class Chat:
                              {"behavior": "deny", "message": "The user said no to this. Ask them what they'd like instead."})))
 
     def ask_label(self, text):
-        tk.Label(self.ask_frame, text=text, bg=CREAM, font=("Tahoma", 9, "bold"), anchor="w", justify="left",
+        tk.Label(self.ask_frame, text=text, bg=CREAM, font=("Tahoma", pt(9), "bold"), anchor="w", justify="left",
                  wraplength=max(300, self.body.winfo_width() - 40)).pack(fill="x", padx=10, pady=(8, 3))
 
     def ask_buttons(self, *buttons):
         row = tk.Frame(self.ask_frame, bg=CREAM)
         row.pack(fill="x", padx=10, pady=8)
         for label, command in buttons:
-            tk.Button(row, text=label, font=("Tahoma", 9), padx=10, command=command).pack(side="left", padx=(0, 6))
+            tk.Button(row, text=label, font=("Tahoma", pt(9)), padx=10, command=command).pack(side="left", padx=(0, 6))
 
     def show_questions(self, args):
         picks = []
@@ -1390,7 +1500,7 @@ class Chat:
             for option in q.get("options", []):
                 label = option.get("label", "")
                 shown = label + (f"  –  {option['description']}" if option.get("description") else "")
-                look = dict(text=shown, bg=CREAM, activebackground=CREAM, font=("Tahoma", 9), anchor="w", justify="left",
+                look = dict(text=shown, bg=CREAM, activebackground=CREAM, font=("Tahoma", pt(9)), anchor="w", justify="left",
                             wraplength=max(280, self.body.winfo_width() - 70))
                 if several:
                     ticked = tk.BooleanVar(self.win)
@@ -1400,8 +1510,8 @@ class Chat:
                     tk.Radiobutton(self.ask_frame, variable=chosen, value=label, tristatevalue="\0", **look).pack(fill="x", padx=10)
             row = tk.Frame(self.ask_frame, bg=CREAM)
             row.pack(fill="x", padx=14)
-            tk.Label(row, text="Or type your own:", bg=CREAM, font=("Tahoma", 9)).pack(side="left")
-            tk.Entry(row, textvariable=other, font=("Tahoma", 9)).pack(side="left", fill="x", expand=True, padx=6)
+            tk.Label(row, text="Or type your own:", bg=CREAM, font=("Tahoma", pt(9))).pack(side="left")
+            tk.Entry(row, textvariable=other, font=("Tahoma", pt(9))).pack(side="left", fill="x", expand=True, padx=6)
             picks.append((q.get("question", ""), chosen, boxes, other))
 
         def answer():

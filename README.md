@@ -9,7 +9,8 @@ Microsoft's Office paperclip, back on your Windows desktop and acting out what [
 - **Acts out Claude's work** across all your sessions. There is only ever one Clippy; they take turns.
 - **Tells you when you're needed.** Badges on his corner count approvals (red `!`), questions (amber `?`) and finished tasks (green tick). Click one to go there.
 - **Shows what is left of your limits**: two small batteries for the 5-hour and weekly limits. Click them for reset times.
-- **Chats.** Click him to read and continue your conversations, sorted into projects, with permission questions shown in the window. Light or dark.
+- **Chats.** Click him to read and continue your conversations, with permission questions shown in the window. Light or dark, in three sizes.
+- **Keeps your projects tidy.** Icons for each project, the newest chat in green, A to Z or newest order, and a Completed area for chats you are done with. He can make a project out of a chat by finding the folder the app was built in, even when it covers several.
 - **Starts fresh cheaply.** He sums up long conversations in a README, on your PC, so a new one can carry on without re-reading everything.
 - **Uploads a project to GitHub**, by having Claude prepare it and ask you before anything goes up.
 - Puts headphones on when music plays, and a Santa hat in December.
@@ -21,6 +22,13 @@ Watching costs no usage: he only reads files Claude Code already keeps on your P
 - Windows 10 or 11
 - [Python 3.12 or newer](https://www.python.org/downloads/) (tick **Add python.exe to PATH** when installing)
 - Claude Code: the Claude desktop app's Code tab, or the command line version
+
+## What's in the download
+
+- Clippy himself, with his original moves plus added ones: sipping coffee, typing, getting mail, dancing to music, hanging on when you drag him, and a Christmas set
+- The chat window, the settings window and the installer
+- His small Claude Code add-on, which is what makes the batteries and approval badges quick
+- The scripts that built the added moves, if you want to make your own
 
 ## Install
 
@@ -36,6 +44,8 @@ To send messages from his chat, click **Sign in** in it once. Claude Code handle
 - **Click** to chat, **drag** to move him, **right-click** for the menu and **Settings...**
 - In the chat, drag conversations onto a project, or right-click a project to start a new chat from its notes, hide older chats, rename it or upload it.
 - Already built something in a chat? Right-click it and choose **Make a project from this chat...**. He works out which folder it is in and uses that folder as it is.
+- A project can cover several folders, for work that spans more than one. Right-click it and open **Other folders it covers**.
+- **Sort** puts projects in A to Z or newest order. **Settings...** has bigger sizes for the chat's text and icons.
 - The newest chat in each project is green. Right-click a project to choose its icon; otherwise he uses the one in its folder, or a letter.
 - **Completed**, at the bottom, holds chats you are done with. Drag them there or right-click them. It also follows a sidebar section called Completed, Finished, Done or Resolved in the Claude app.
 - **Goodbye** in his menu sends him away until you start him again.

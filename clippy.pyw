@@ -27,7 +27,7 @@ from tkinter import messagebox, ttk
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
 import music
-from chat import Chat
+from chat import SIZES, Chat
 
 HERE = Path(__file__).resolve().parent
 ART = HERE / "art"  # the original sprites
@@ -1055,7 +1055,19 @@ class Clippy:
         box = section("What he does")
         option(box, "Show speech balloons", self.talk, self.save)
         option(box, "Keep headphones on while music plays", self.phones, self.save)
-        box = section("Dark mode")
+        box = section("Chat window")
+        for label, names, now, act in (
+                ("Size of text and icons:", list(SIZES), self.config.get("chat_size") or "Normal", self.chat.set_size),
+                ("Projects in order of:", ["Newest", "A to Z"], "A to Z" if self.config.get("by_name") else "Newest",
+                 lambda name: self.chat.set_order(name == "A to Z"))):
+            row = ttk.Frame(box)
+            row.pack(anchor="w", pady=2)
+            ttk.Label(row, text=label).pack(side="left", padx=(0, pad))
+            picked = tk.StringVar(win, now)
+            for name in names:
+                ttk.Radiobutton(row, text=name, value=name, variable=picked,
+                                command=lambda act=act, name=name: act(name)).pack(side="left", padx=(0, pad))
+            row.picked = picked
         self.dark.set(self.chat.dark)
         option(box, "Dark chat window", self.dark, self.chat.switch_dark)
         option(box, "Dark speech balloons (red, amber and green ones stay)", self.dark_notes, lambda: (self.save(), self.update_balloon()))
