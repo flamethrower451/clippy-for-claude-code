@@ -13,9 +13,15 @@ Microsoft's Office paperclip, back on your Windows desktop and acting out what [
 - **Keeps your projects tidy.** Icons for each project, the newest chat in green, A to Z or newest order, and a Completed area for chats you are done with. He can make a project out of a chat by finding the folder the app was built in, even when it covers several.
 - **Starts fresh cheaply.** He sums up long conversations in a README, on your PC, so a new one can carry on without re-reading everything.
 - **Uploads a project to GitHub**, by having Claude prepare it and ask you before anything goes up.
-- Puts headphones on when music plays, and a Santa hat in December.
+- Puts headphones on when music plays, from Spotify, YouTube Music, browsers and most players. Add any other app in **Settings...**. He also wears a Santa hat in December.
 
 Watching costs no usage: he only reads files Claude Code already keeps on your PC. Sending messages in his chat uses your Claude plan as normal.
+
+| Light | Dark |
+| --- | --- |
+| ![The chat window, light](screenshots/chat-light.png) | ![The chat window, dark](screenshots/chat-dark.png) |
+
+*The conversations in these pictures are made up.*
 
 ## What you need
 
@@ -50,6 +56,10 @@ To send messages from his chat, click **Sign in** in it once. Claude Code handle
 - **Completed**, at the bottom, holds chats you are done with. Drag them there or right-click them. It also follows a sidebar section called Completed, Finished, Done or Resolved in the Claude app.
 - **Goodbye** in his menu sends him away until you start him again.
 
+## Update
+
+Right-click him, **Settings...**, **Check for updates**. He only looks when you press it, and keeps your settings, chats and notes. (Versions before 1.1.0 don't have the button: download the ZIP once more.)
+
 ## Remove
 
 Run `python setup.py --remove` in his folder, choose **Goodbye** in his menu, then delete the folder.
@@ -69,6 +79,7 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 | `notes.py` | Sums up conversations without using Claude |
 | `music.py` | Notices when a music app is making sound; add yours to `PLAYERS` |
 | `mod/` | The Claude Code add-on. It listens for "waiting", "finished" and limit readings, and adds nothing to requests |
+| `updater.py` | Gets a new version from GitHub when you ask |
 | `make_animations.py`, `make_preview.py` | Build the added moves and the preview (these need numpy) |
 | `art/`, `sheets/` | The original sprites, and the added ones |
 

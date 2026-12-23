@@ -27,6 +27,7 @@ from tkinter import messagebox, ttk
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
 import music
+import updater
 from chat import SIZES, Chat
 
 HERE = Path(__file__).resolve().parent
@@ -871,7 +872,8 @@ class Clippy:
         self.say_until, self.say_text = 0, None
         self.rest_until = 0
         self.held, self.angle, self.spin, self.was_x = False, 0.0, 0.0, None
-        self.listener, self.beat, self.listening = music.Listener(), music.Beat(), False
+        self.listener, self.beat, self.listening = music.Listener()
+        self.listening.added, self.listening.browsers = set(self.config.get("music_apps", [])), self.config.get("browser_music", True), music.Beat(), False
         self.shown, self.look = None, None
         self.seen = {k: v for k, v in (self.config.get("seen") or {}).items() if time.time() - v < TALLY_LIMIT}
         self.since = self.config.setdefault("counting_since", time.time())
@@ -1022,6 +1024,65 @@ class Clippy:
         self.check_usage()
         self.save()
 
+    def set_browsers(self, on):
+        self.config["browser_music"] = self.listening.browsers = on
+        self.save()
+
+    def pick_music(self, x, y):
+        """Offer what is making sound now, so nobody has to know a program's file name."""
+        try:
+            playing = sorted({name for name, _ in music.sounds() if name and not self.listening.counts(name) and name not in music.BROWSERS})
+        except OSError:
+            playing = []
+        menu = tk.Menu(self.root, tearoff=False)
+        for name in playing:
+            menu.add_command(label=f"Add  {name}", command=lambda name=name: self.set_music(name, True))
+        if not playing:
+            menu.add_command(label="Play something in the app first, then click here again", state="disabled")
+        if self.listening.added:
+            menu.add_separator()
+            for name in sorted(self.listening.added):
+                menu.add_command(label=f"Remove  {name}", command=lambda name=name: self.set_music(name, False))
+        menu.tk_popup(x, y)
+
+    def set_music(self, name, on):
+        (self.listening.added.add if on else self.listening.added.discard)(name)
+        self.config["music_apps"] = sorted(self.listening.added)
+        self.save()
+
+    def check_updates(self, button):
+        """Only ever when you press it."""
+        def say(text, ready=True):
+            if button.winfo_exists():
+                button.configure(text=text, state="normal" if ready else "disabled")
+
+        def checked(latest):
+            say("Check for updates")
+            if isinstance(latest, Exception):
+                messagebox.showerror("Clippy", f"I couldn't check for updates: {latest}")
+            elif not latest:
+                messagebox.showinfo("Clippy", "You have the newest version.")
+            elif updater.is_working_copy():
+                messagebox.showinfo("Clippy", f"Version {latest} is on GitHub. This is the copy I'm being worked on in, so I won't write over it.")
+            elif any(c.turn for c in self.chat.conversations):
+                messagebox.showinfo("Clippy", "There's a new version, but Claude is still working in one of your chats. Try again when it's done.")
+            elif messagebox.askyesno("Clippy", f"Version {latest} is out. Get it from GitHub and restart me?\n\nYour settings, chats and notes stay."):
+                say("Updating\u2026", False)
+                self.chat.run_quietly(updater.install, done)
+
+        def done(result):
+            say("Check for updates")
+            if isinstance(result, Exception):
+                messagebox.showerror("Clippy", f"The update didn't work: {result}")
+                return
+            self.save()
+            updater.start_again()
+            self.chat.shut_down()
+            self.root.destroy()
+
+        say("Checking\u2026", False)
+        self.chat.run_quietly(updater.newer, checked)
+
     def open_settings(self):
         if self.settings and self.settings.winfo_exists():
             self.settings.deiconify()
@@ -1055,6 +1116,11 @@ class Clippy:
         box = section("What he does")
         option(box, "Show speech balloons", self.talk, self.save)
         option(box, "Keep headphones on while music plays", self.phones, self.save)
+        web = tk.BooleanVar(win, self.listening.browsers)
+        option(box, "Count sound from web browsers as music (YouTube Music, Spotify in a tab...)", web, lambda: self.set_browsers(web.get()))
+        add = ttk.Button(box, text="Add a music app\u2026")
+        add.configure(command=lambda: self.pick_music(add.winfo_rootx(), add.winfo_rooty() + add.winfo_height()))
+        add.pack(anchor="w", pady=(4, 0))
         box = section("Chat window")
         for label, names, now, act in (
                 ("Size of text and icons:", list(SIZES), self.config.get("chat_size") or "Normal", self.chat.set_size),
@@ -1094,7 +1160,13 @@ class Clippy:
                 win.after(3000, keep_current)
 
         keep_current()
-        ttk.Button(body, text="Close", command=win.destroy).pack(anchor="e")
+        foot = ttk.Frame(body)
+        foot.pack(fill="x")
+        ttk.Button(foot, text="Close", command=win.destroy).pack(side="right")
+        update = ttk.Button(foot, text="Check for updates")
+        update.configure(command=lambda: self.check_updates(update))
+        update.pack(side="left")
+        ttk.Label(foot, text=f"Version {updater.here()}").pack(side="left", padx=pad)
         win.bind("<Escape>", lambda e: win.destroy())
 
     def count(self):

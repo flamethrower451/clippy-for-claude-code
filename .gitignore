@@ -10,3 +10,4 @@ __pycache__/
 mod/.claude-plugin/types/
 mod/tsconfig.json
 icons/
+update-download/

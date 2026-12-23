@@ -7,6 +7,9 @@ PLAYERS = {
     "headplayer", "wacup",
     "spotify", "applemusic", "itunes", "microsoft.media.player", "music.ui", "wmplayer", "vlc", "foobar2000",
     "musicbee", "winamp", "aimp", "tidal", "deezer", "amazon music", "youtube music", "qobuz", "plexamp", "cider",
+    "youtube music desktop app", "youtube-music", "ytmdesktop", "soundcloud", "pandora", "strawberry", "clementine", "mediamonkey",
+}
+BROWSERS = {  # YouTube Music, Spotify and so on in a tab; Windows can't say which tab a sound is from
     "chrome", "msedge", "firefox", "brave", "opera", "opera_gx", "vivaldi", "zen", "arc",
 }
 
@@ -94,6 +97,10 @@ class Listener:
 
     def __init__(self):
         self.meters, self.next_look = [], 0.0
+        self.added, self.browsers = set(), True  # apps you added, and whether browser sound counts
+
+    def counts(self, name):
+        return name in PLAYERS or name in self.added or self.browsers and name in BROWSERS
 
     def look(self):
         """Find the music apps that have sound open; an app that closed or stopped is gone at once."""
@@ -108,7 +115,7 @@ class Listener:
                         manager.get(5) as sessions:
                     for j in range(sessions.number(3, ctypes.c_int)):
                         with sessions.get(4, ctypes.c_int(j)) as session, session.get(0, ctypes.pointer(I_CONTROL)) as control:
-                            if control.number(3, ctypes.c_int) == 1 and program(control.number(14, wintypes.DWORD)) in PLAYERS:
+                            if control.number(3, ctypes.c_int) == 1 and self.counts(program(control.number(14, wintypes.DWORD))):
                                 self.meters.append(session.get(0, ctypes.pointer(I_METER)))
 
     def forget(self):
