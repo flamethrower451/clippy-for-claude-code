@@ -790,6 +790,7 @@ class Chat:
         text.tag_configure("hint", foreground="#85857a", justify="center", spacing1=40)
         if not self.list_only:
             panes.add(right, minsize=round(330 * k))
+        win.update_idletasks()  # have Windows finish it first: stuck to Claude while half made, it never shows
         if self.dark:
             darken(win)
         self.select(Conversation(self.folder_of("~")))
