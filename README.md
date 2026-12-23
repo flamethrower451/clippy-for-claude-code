@@ -52,6 +52,7 @@ To send messages from his chat, click **Sign in** in it once. Claude Code handle
 - Already built something in a chat? Right-click it and choose **Make a project from this chat...**. He works out which folder it is in and uses that folder as it is.
 - A project can cover several folders, for work that spans more than one. Right-click it and open **Other folders it covers**.
 - Right-click a chat to **open it in the Claude app**, or a project to open its newest chat there.
+- **Hide chat** leaves only the project list. Double-click a chat to open it in the Claude app; new chats start there too.
 - **Star** a project to keep it at the top. **Delete project...** moves its chats to the Recycle Bin and never touches its folder.
 - The microphone button opens Windows' voice typing, which sends your voice to Microsoft. It isn't the Claude app's dictation and may not work as well, so check the text before sending.
 - Give a project's bar a colour, so the important ones stand out: right-click it, **Colour**.

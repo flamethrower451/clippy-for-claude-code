@@ -421,6 +421,11 @@ class Chat:
         return self.current.sid if self.current and self.looking_at(self.current) else None
 
     def open_session(self, sid):
+        if self.list_only:
+            if sid not in open_in_app(self.projects.parent):
+                return os.startfile(app_link(sid))
+            self.open()
+            self.set_list_only(False)  # it is open in a terminal, so it can only be shown here
         self.open()
         self.wanted = sid
         self.show_wanted()
@@ -448,22 +453,25 @@ class Chat:
         self.win.deiconify()
         self.win.lift()
         self.win.focus_force()
-        self.entry.focus_set()
+        (self.tree if self.list_only else self.entry).focus_set()
         if waiting:
+            if waiting.asks:
+                self.set_list_only(False)  # it needs an answer, which goes in the chat
             self.select(waiting)
 
     @property
     def dark(self):
         return bool(self.config.get("dark"))
 
-    def restyle(self):
+    def restyle(self, keep=True):
         """Dark mode was switched: draw the window again in its new colours."""
         if self.win is None:
             return
         shown, c = self.is_open(), self.current
         if c:
             c.draft = self.entry.get("1.0", "end-1c")
-        self.config["chat"] = self.win.geometry()
+        if keep:
+            self.config[self.place] = self.win.geometry()
         self.win.destroy()
         self.current, self.rows, self.asked, self.shown = None, None, None, None
         self.build()
@@ -477,6 +485,44 @@ class Chat:
             self.root.after(150, lambda: self.text.winfo_exists() and self.text.see("end"))
         if not shown:
             self.win.withdraw()
+
+    @property
+    def list_only(self):
+        """Just the project list: conversations then open in the Claude app."""
+        return bool(self.config.get("list_only"))
+
+    @property
+    def place(self):
+        """Where the window's size and position are kept; the list has its own."""
+        return "list" if self.list_only else "chat"
+
+    def set_list_only(self, on):
+        if on == self.list_only:
+            return
+        width, height, x, y = map(int, re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", self.win.geometry()).groups())
+        self.config[self.place] = self.win.geometry()
+        self.config["list_only"] = on
+        kept = re.match(r"\d+", self.config.get(self.place) or "")
+        width = int(kept[0]) if kept else round(320 * zoom * self.win.winfo_fpixels("1i") / 96) if on else 900
+        self.config[self.place] = f"{width}x{height}+{x}+{y}"  # stays where it is, only wider or narrower
+        self.save()
+        self.restyle(keep=False)
+
+    def begin(self, c):
+        """Show a new conversation here, or begin it in the Claude app when the chat is hidden."""
+        if not self.list_only:
+            return self.select(c)
+        words = {"q": c.draft} if c.draft else {}
+        if c.project[0] != "~":
+            words["folder"] = c.cwd
+        return os.startfile("claude://code/new" + ("?" + urlencode(words) if words else ""))
+
+    def double(self, e):
+        target = getattr(self, "nodes", {}).get(self.tree.identify_row(e.y))
+        if self.list_only and isinstance(target, Conversation) and target.path:
+            self.open_in_claude(target)
+            return "break"
+        return None
 
     def set_size(self, name):
         self.config["chat_size"] = name
@@ -501,11 +547,11 @@ class Chat:
         zoom = SIZES.get(self.config.get("chat_size"), 1.0)
         self.win = win = tk.Toplevel(self.root, bg=BEIGE)
         win.title("Clippy")
-        size, x, y = re.fullmatch(r"(\d+x\d+)\+(-?\d+)\+(-?\d+)", self.config.get("chat") or "900x620+200+120").groups()
+        size, x, y = re.fullmatch(r"(\d+x\d+)\+(-?\d+)\+(-?\d+)", self.config.get(self.place) or "900x620+200+120").groups()
         left, top, wide, high = (ctypes.windll.user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         on_screen = left - 100 < int(x) < left + wide - 200 and top - 20 < int(y) < top + high - 100
         win.geometry(f"{size}+{x}+{y}" if on_screen else size)
-        win.minsize(round(620 * zoom ** 1.3), round(400 * zoom))
+        win.minsize(round((270 if self.list_only else 620) * zoom ** 1.3), round((300 if self.list_only else 400) * zoom))
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
         win.bind("<FocusIn>", lambda e: self.seen())
@@ -534,7 +580,9 @@ class Chat:
         self.heading = tk.Label(header, bg=BLUE, fg="white", font=("Tahoma", pt(11), "bold"), anchor="w", padx=10, pady=6)
         look = tk.Button(header, text="Light" if self.dark else "Dark", font=("Tahoma", pt(9)), command=self.switch_dark)
         look.pack(side="right", padx=(0, 6), pady=4)
-        for text, command in (("Upload to GitHub…", lambda x, y: self.upload_project(self.current.project[0])), ("Fresh start…", self.fresh_menu), ("Move to project…", self.move_menu)):
+        tk.Button(header, text="Show chat" if self.list_only else "Hide chat", font=("Tahoma", pt(9)),
+                  command=lambda: self.set_list_only(not self.list_only)).pack(side="right", padx=(0, 6), pady=4)
+        for text, command in () if self.list_only else (("Upload to GitHub…", lambda x, y: self.upload_project(self.current.project[0])), ("Fresh start…", self.fresh_menu), ("Move to project…", self.move_menu)):
             button = tk.Button(header, text=text, font=("Tahoma", pt(9)))
             button.configure(command=lambda b=button, c=command: c(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
             button.pack(side="right", padx=(0, 6), pady=4)
@@ -575,6 +623,7 @@ class Chat:
         self.tree.tag_configure("older", foreground="#7d7f86" if self.dark else "#8f8f86")
         self.tree.bind("<<TreeviewSelect>>", self.picked)
         self.tree.bind("<Button-3>", self.tree_menu)
+        self.tree.bind("<Double-1>", self.double)
         self.tree.bind("<ButtonPress-1>", lambda e: setattr(self, "carrying", self.tree.identify_row(e.y)))
         self.tree.bind("<B1-Motion>", self.carry)
         self.tree.bind("<ButtonRelease-1>", self.drop)
@@ -615,13 +664,14 @@ class Chat:
         text.tag_configure("title", font=("Tahoma", pt(11), "bold"), spacing1=6)
         text.tag_configure("code", font=("Consolas", pt(10)), background="#2c2e34" if self.dark else "#f1f1ec")
         text.tag_configure("hint", foreground="#85857a", justify="center", spacing1=40)
-        panes.add(right, minsize=round(330 * k))
+        if not self.list_only:
+            panes.add(right, minsize=round(330 * k))
         if self.dark:
             darken(win)
-        self.new_chat()
+        self.select(Conversation(self.folder_of("~")))
 
     def close(self):
-        self.config["chat"] = self.win.geometry()
+        self.config[self.place] = self.win.geometry()
         self.save()
         self.win.withdraw()
 
@@ -663,7 +713,8 @@ class Chat:
             self.banner_button.pack(side="right", padx=10)
         else:
             self.banner_button.pack_forget()
-        self.banner.pack(fill="x", before=self.panes, padx=6, pady=(6, 0))
+        if not self.list_only:  # signing in is only for sending from here
+            self.banner.pack(fill="x", before=self.panes, padx=6, pady=(6, 0))
 
     def sign_in(self):
         subprocess.Popen([self.exe, "auth", "login"], env=clean_env(), creationflags=NEW_CONSOLE)
@@ -953,7 +1004,7 @@ class Chat:
         """In the project that is selected, or the one of the conversation on show."""
         node = (self.tree.selection() or ("",))[0]
         key = node[2:] if node.startswith("p:") else self.current.project[0] if self.current else "~"
-        self.select(Conversation(self.folder_of(key)))
+        self.begin(Conversation(self.folder_of(key)))
 
     def folder_of(self, key):
         """Where new chats in this project work."""
@@ -1230,9 +1281,9 @@ class Chat:
             menu.add_cascade(label="Colour", menu=ink)
             if key != "~" and any(c.path for c in self.members.get(key, target)):
                 menu.add_command(label="New chat here, from the project's notes", command=lambda: self.start_from_project(key))
-                menu.add_command(label="New empty chat here", command=lambda: self.select(Conversation(self.folder_of(key))))
+                menu.add_command(label="New empty chat here", command=lambda: self.begin(Conversation(self.folder_of(key))))
             else:
-                menu.add_command(label="New chat here", command=lambda: self.select(Conversation(self.folder_of(key))))
+                menu.add_command(label="New chat here", command=lambda: self.begin(Conversation(self.folder_of(key))))
             if key != "~":
                 if len(target) > 1:
                     hidden = key in self.config.get("tucked", [])
@@ -1305,6 +1356,8 @@ class Chat:
             new.note = (f"A new chat for {name}, starting from its latest conversations.\n"
                         + (f"The last one carries about {round(before / 1000)}k tokens; these notes are about {max(1, round(after / 1000))}k.\n" if before else "")
                         + "Finish the message below with what you want.")
+            if self.list_only:
+                return self.begin(new)
             self.conversations.append(new)
             self.fill_tree()
             self.select(new)
@@ -1346,7 +1399,7 @@ class Chat:
             public = seen.get() == "public"
             words = UPLOAD.format(seen=seen.get(), name=repo, who="other people can install and use it" if public else "I have a copy there")
             box.destroy()
-            if in_app:
+            if in_app or self.list_only:
                 os.startfile("claude://code/new?" + urlencode({"q": words, "folder": folder}))
                 return None
             new = Conversation(folder, title=f"Upload {shown} to GitHub", when=time.time())
@@ -1358,8 +1411,9 @@ class Chat:
         row = tk.Frame(box, bg=BEIGE)
         row.pack(anchor="e", pady=(12, 0))
         tk.Button(row, text="Start", width=9, font=("Tahoma", pt(9), "bold"), command=lambda: begin(False),
-                  state="normal" if self.signed_in else "disabled").pack(side="left")
-        tk.Button(row, text="Start in the Claude app", font=font, command=lambda: begin(True)).pack(side="left", padx=5)
+                  state="normal" if self.signed_in or self.list_only else "disabled").pack(side="left", padx=(0, 5))
+        if not self.list_only:
+            tk.Button(row, text="Start in the Claude app", font=font, command=lambda: begin(True)).pack(side="left", padx=(0, 5))
         tk.Button(row, text="Cancel", width=9, font=font, command=box.destroy).pack(side="left")
         box.bind("<Escape>", lambda e: (box.destroy(), "break")[1])
         if self.dark:
@@ -1370,7 +1424,8 @@ class Chat:
     # starting again with notes
     def fresh_choices(self, menu, c):
         state = "normal" if c.path else "disabled"
-        menu.add_command(label="Fresh start here, with notes", state=state, command=lambda: self.fresh_start(c, False))
+        if not self.list_only:
+            menu.add_command(label="Fresh start here, with notes", state=state, command=lambda: self.fresh_start(c, False))
         menu.add_command(label="Fresh start in the Claude app, with notes", state=state, command=lambda: self.fresh_start(c, True))
         menu.add_command(label="Just make the notes", state=state, command=lambda: self.fresh_start(c, None))
 
@@ -1417,7 +1472,7 @@ class Chat:
             self.mark_current()
         if c.path and not c.turn:
             self.load(c)
-        self.entry.focus_set()
+        (self.tree if self.list_only else self.entry).focus_set()
 
     def seen(self):
         if self.current and self.current.unread:
@@ -1437,7 +1492,7 @@ class Chat:
         c, text = self.current, self.text
         at_end = text.yview()[1] > 0.98 or getattr(self, "shown", None) is not c
         self.shown = c
-        self.heading.configure(text=f"{c.title or 'New chat'}   —   {getattr(self, "names", {}).get(c.project[0], c.project[1])}")
+        self.heading.configure(text="Projects" if self.list_only else f"{c.title or 'New chat'}   —   {getattr(self, "names", {}).get(c.project[0], c.project[1])}")
         text.configure(state="normal")
         text.delete("1.0", "end")
         speaker = None
