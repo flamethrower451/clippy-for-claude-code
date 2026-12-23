@@ -19,6 +19,9 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import urlencode
 
+from PIL import ImageTk
+
+import icons
 import notes
 
 HERE = Path(__file__).resolve().parent
@@ -107,6 +110,39 @@ def open_in_app(config_dir):
         except (OSError, ValueError, KeyError, TypeError):
             pass
     return ids
+
+
+FINISHED = {"completed", "complete", "finished", "done", "resolved"}  # sidebar sections in the Claude app
+
+
+class Sections:
+    """Which conversations you filed under a section such as "Finished" in the Claude app's sidebar. Only reads."""
+
+    def __init__(self):
+        self.stamp, self.at, self.ids = None, 0, set()
+
+    def read(self):
+        local, roaming = Path(os.environ.get("LOCALAPPDATA", "")), Path(os.environ.get("APPDATA", ""))
+        files = [*local.glob("Claude-Data/*/claude_desktop_config.json"), *roaming.glob("Claude/claude_desktop_config.json"),
+                 *local.glob("Packages/Claude_*/LocalCache/Roaming/Claude/claude_desktop_config.json")]
+        stamp = [(str(f), f.stat().st_mtime_ns) for f in files]
+        if stamp == self.stamp and time.time() - self.at < 60:
+            return self.ids
+        ids = set()
+        for file in files:
+            try:
+                scopes = json.loads(file.read_text("utf-8"))["preferences"]["epitaxyPrefs"]["dframe-group-scopes"]
+                for scope in scopes.values():
+                    wanted = {g["id"] for g in scope.get("groups", []) if g.get("name", "").strip().lower() in FINISHED}
+                    hosts = {k.split(":")[-1] for k, g in scope.get("assignments", {}).items() if g in wanted}
+                    for saved in file.parent.glob("claude-code-sessions/*/*/local_*.json") if hosts else ():
+                        if saved.stem in hosts:
+                            ids.add(json.loads(saved.read_text("utf-8")).get("cliSessionId"))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                if self.ids:
+                    return self.ids  # half written, or laid out differently; keep what was known
+        self.stamp, self.at, self.ids = stamp, time.time(), ids - {None}
+        return self.ids
 
 
 def prompt_text(message):
@@ -304,6 +340,7 @@ class Chat:
         self.win = None
         self.wanted = None  # a conversation to show once it has been found
         self.scanning = False
+        self.sections, self.pictures = Sections(), {}
         self.pump()
 
     # what Clippy should act out
@@ -460,7 +497,11 @@ class Chat:
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.tag_configure("project", font=("Tahoma", 9, "bold"))
         self.tree.tag_configure("unread", font=("Tahoma", 9, "bold"), foreground="#8db8ff" if self.dark else BLUE)
-        self.tree.tag_configure("newest", background="#26406e" if self.dark else "#cfe0ff")
+        self.tree.tag_configure("newest", background="#1d4a29" if self.dark else "#cdf0c8", foreground="#a9f0b4" if self.dark else "#14571f",
+                                font=("Tahoma", 9, "bold"))
+        self.tree.tag_configure("bar", foreground="#55575f" if self.dark else "#b9b6a4", font=("Tahoma", 5))
+        self.tree.tag_configure("finished", foreground="#6fae7c" if self.dark else "#3f7d4c", font=("Tahoma", 9, "bold italic"))
+        self.tree.tag_configure("finished chat", foreground="#7d7f86" if self.dark else "#8f8f86", font=("Tahoma", 8, "italic"))
         self.tree.tag_configure("older", foreground="#7d7f86" if self.dark else "#8f8f86")
         self.tree.bind("<<TreeviewSelect>>", self.picked)
         self.tree.bind("<Button-3>", self.tree_menu)
@@ -576,6 +617,10 @@ class Chat:
                 found[path] = (stat.st_size, info, stat.st_mtime)
             except OSError:
                 pass
+        try:
+            self.sections.read()
+        except OSError:
+            pass
         return found
 
     def scanned(self, found):
@@ -617,23 +662,39 @@ class Chat:
         self.names = names
         if changed:
             self.save()
-        order = sorted((((key, names[key]), members) for key, members in groups.items()),
+        self.members = {key: list(members) for key, members in groups.items()}
+        finished = sorted((c for c in self.conversations if self.is_finished(c)), key=lambda c: -c.when)
+        groups = {key: [c for c in members if not self.is_finished(c)] for key, members in groups.items()}
+        order = sorted((((key, names[key]), members) for key, members in groups.items() if members or key in made),
                        key=lambda g: -max([c.when for c in g[1]] + [made.get(g[0][0], 0)]))
+        latest = max((c for _, members in order for c in members), key=lambda c: c.when, default=None)
         rows, self.nodes = [], {}
+
+        def row(parent, c, tag, extra=""):
+            node = "c:" + str(c.sid or id(c))
+            mark = "❗ " if c.asks else "✎ " if c.turn else "✉ " if c.unread else ""
+            day = datetime.fromtimestamp(c.when)
+            when = f"{day:%H:%M}" if day.date() == datetime.now().date() else f"{day.day} {day:%b}"
+            rows.append((parent, node, f" {mark}{c.title or 'New chat'}{extra}  · {when}", ("unread",) if c.unread else (tag,) if tag else (),
+                         "dot" if tag == "newest" else "blank"))
+            self.nodes[node] = c
+
         for (key, name), members in order:
             members = sorted(members, key=lambda c: -c.when)
             real, tucked = key != "~", key in self.config.get("tucked", [])
             seen = [c for i, c in enumerate(members) if not (real and tucked and i) or c.asks or c.turn or c.unread or c is self.current]
             count = f"{len(seen)} of {len(members)}" if len(seen) < len(members) else len(members)
-            rows.append(("", "p:" + key, f"{name}  ({count})", ("project",)))
+            rows.append(("", "p:" + key, f" {name}  ({count})", ("project",), "p:" + key))
             self.nodes["p:" + key] = members
             for c in seen:
-                node = "c:" + str(c.sid or id(c))
-                mark = "❗ " if c.asks else "✎ " if c.turn else "✉ " if c.unread else ""
-                day = datetime.fromtimestamp(c.when)
-                when = f"{day:%H:%M}" if day.date() == datetime.now().date() else f"{day.day} {day:%b}"
-                rows.append(("p:" + key, node, f"{mark}{c.title or 'New chat'}  · {when}", ("unread",) if c.unread else () if not real or len(members) < 2 else ("newest",) if c is members[0] else ("older",)))
-                self.nodes[node] = c
+                newest = c is latest or c is members[0] and len(members) > 1
+                row("p:" + key, c, "newest" if newest else "older" if real and c is not members[0] else "")
+        if finished:
+            rows.append(("", "bar", "\u2500" * 90, ("bar",), ""))
+            rows.append(("", "done", f" Completed  ({len(finished)})", ("finished",), "p:done"))
+            for c in finished:
+                key = c.project[0]
+                row("done", c, "finished chat", "" if key == "~" else f"  [{names[key]}]")
         if rows == getattr(self, "rows", None):
             return self.mark_current()
         first = not getattr(self, "rows", None)
@@ -643,14 +704,62 @@ class Chat:
         if stale:
             self.tree.delete(*stale)
         place = {}
-        for parent, node, label, tags in rows:
+        for parent, node, label, tags, icon in rows:
+            image = self.picture(icon)
             place[parent] = place.get(parent, -1) + 1
             if self.tree.exists(node):
-                self.tree.item(node, text=label, tags=tags)
+                self.tree.item(node, text=label, tags=tags, image=image)
                 self.tree.move(node, parent, place[parent])
             else:
-                self.tree.insert(parent, place[parent], node, text=label, tags=tags, open=first and place[""] < 3)
+                self.tree.insert(parent, place[parent], node, text=label, tags=tags, image=image,
+                                 open=first and node.startswith("p:") and place[""] < 3)
         self.mark_current()
+
+    def is_finished(self, c):
+        """Your own mark here wins; otherwise it follows your section in the Claude app."""
+        if c.asks or c.turn or not c.sid:
+            return False
+        return self.config.get("completed", {}).get(c.sid, c.sid in self.sections.ids)
+
+    def finish(self, c, done):
+        marks = self.config.setdefault("completed", {})
+        marks.pop(c.sid, None)
+        if done != (c.sid in self.sections.ids):
+            marks[c.sid] = done
+        self.save()
+        self.fill_tree()
+
+    def picture(self, icon):
+        """The image for a row of the list, drawn once."""
+        if not icon:
+            return ""
+        if icon not in self.pictures:
+            size = round(16 * self.root.winfo_fpixels("1i") / 96)
+            key = icon[2:]
+            made = icons.dot(size, icons.GREEN if icon == "dot" else None) if icon in ("dot", "blank") else \
+                icons.project(key, self.names.get(key, ""), self.folders.get(key, key), size)
+            self.pictures[icon] = ImageTk.PhotoImage(made, master=self.root)
+        return self.pictures[icon]
+
+    def choose_icon(self, key):
+        path = filedialog.askopenfilename(parent=self.win, title="Pick a picture for this project",
+                                          filetypes=[("Pictures", "*.png *.ico *.jpg *.jpeg *.gif *.bmp *.webp"), ("Everything", "*.*")])
+        if path:
+            try:
+                icons.choose(key, path)
+            except Exception as error:  # Pillow has many ways to say it isn't a picture
+                messagebox.showerror("Clippy", f"I couldn't use that picture: {error}", parent=self.win)
+                return
+            self.redraw_icon(key)
+
+    def reset_icon(self, key):
+        icons.forget(key)
+        self.redraw_icon(key)
+
+    def redraw_icon(self, key):
+        self.pictures.pop("p:" + key, None)
+        self.rows = [None]
+        self.fill_tree()
 
     def mark_current(self):
         c = self.current
@@ -820,9 +929,13 @@ class Chat:
             self.project_choices(move, target)
             menu.add_cascade(label="Move to project", menu=move)
             self.fresh_choices(menu, target)
-        elif node:
+            if target.sid:
+                done = self.is_finished(target)
+                menu.add_separator()
+                menu.add_command(label="Move out of Completed" if done else "Move to Completed", command=lambda: self.finish(target, not done))
+        elif node.startswith("p:"):
             key = node[2:]
-            if key != "~" and any(c.path for c in target):
+            if key != "~" and any(c.path for c in self.members.get(key, target)):
                 menu.add_command(label="New chat here, from the project's notes", command=lambda: self.start_from_project(key))
                 menu.add_command(label="New empty chat here", command=lambda: self.select(Conversation(self.folder_of(key))))
             else:
@@ -834,6 +947,9 @@ class Chat:
                 menu.add_command(label="Upload to GitHub…", command=lambda: self.upload_project(key))
                 menu.add_separator()
                 menu.add_command(label="Rename…", command=lambda: self.rename_project(key))
+                menu.add_command(label="Choose icon…", command=lambda: self.choose_icon(key))
+                if icons.chosen(key).exists():
+                    menu.add_command(label="Use the automatic icon", command=lambda: self.reset_icon(key))
                 if os.path.isdir(self.folders.get(key, key)):
                     menu.add_command(label="Open its folder", command=lambda: os.startfile(self.folders.get(key, key)))
                 if any(p["folder"].lower() == key for p in self.config["projects"]):
@@ -852,9 +968,15 @@ class Chat:
         c, node = getattr(self, "nodes", {}).get(getattr(self, "carrying", None)), self.tree.identify_row(e.y)
         self.carrying = None
         if isinstance(c, Conversation) and node:
-            project = node if node.startswith("p:") else self.tree.parent(node)
-            if project != "p:" + c.project[0]:
-                self.file_under(c, project[2:])
+            project = node if node == "done" or node.startswith("p:") else self.tree.parent(node)
+            if project == "done":
+                if c.sid and not self.is_finished(c):
+                    self.finish(c, True)
+            elif project.startswith("p:"):
+                if self.is_finished(c):
+                    self.finish(c, False)
+                if project != "p:" + c.project[0]:
+                    self.file_under(c, project[2:])
 
     def tuck(self, key):
         """Hide all but the newest conversation of a project, or show them again."""
@@ -869,7 +991,7 @@ class Chat:
     def start_from_project(self, key):
         """A new conversation that begins with notes from the project's latest ones. Free until you send."""
         folder, name = self.folder_of(key), self.names.get(key) or os.path.basename(key)
-        chats = [(c.path, c.title or "Chat", c.cwd) for c in sorted(self.nodes["p:" + key], key=lambda c: -c.when) if c.path]
+        chats = [(c.path, c.title or "Chat", c.cwd) for c in sorted(self.members[key], key=lambda c: -c.when) if c.path]
 
         def then(result):
             if isinstance(result, Exception):
@@ -1101,6 +1223,8 @@ class Chat:
             return self.show()
         if fork:
             c.sid = None  # its own id arrives with the first event
+        if c.sid and self.config.get("completed", {}).get(c.sid, c.sid in self.sections.ids):
+            self.finish(c, False)  # you are using it again
         self.entry.delete("1.0", "end")
         self.text.yview_moveto(1)
         self.show()

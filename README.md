@@ -35,6 +35,8 @@ To send messages from his chat, click **Sign in** in it once. Claude Code handle
 
 - **Click** to chat, **drag** to move him, **right-click** for the menu and **Settings...**
 - In the chat, drag conversations onto a project, or right-click a project to start a new chat from its notes, hide older chats, rename it or upload it.
+- The newest chat in each project is green. Right-click a project to choose its icon; otherwise he uses the one in its folder, or a letter.
+- **Completed**, at the bottom, holds chats you are done with. Drag them there or right-click them. It also follows a sidebar section called Completed, Finished, Done or Resolved in the Claude app.
 - **Goodbye** in his menu sends him away until you start him again.
 
 ## Remove
@@ -51,6 +53,7 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 | --- | --- |
 | `clippy.pyw` | Clippy himself: watches sessions, picks moves, draws the balloon, badges and batteries |
 | `chat.py` | The chat window |
+| `icons.py` | The pictures beside projects |
 | `notes.py` | Sums up conversations without using Claude |
 | `music.py` | Notices when a music app is making sound; add yours to `PLAYERS` |
 | `mod/` | The Claude Code add-on. It listens for "waiting", "finished" and limit readings, and adds nothing to requests |

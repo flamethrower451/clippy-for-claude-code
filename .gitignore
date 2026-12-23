@@ -9,3 +9,4 @@ __pycache__/
 # written by Claude Code for editors
 mod/.claude-plugin/types/
 mod/tsconfig.json
+icons/
