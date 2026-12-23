@@ -11,3 +11,4 @@ mod/.claude-plugin/types/
 mod/tsconfig.json
 icons/
 update-download/
+search/

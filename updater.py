@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "flamethrower451/clippy-for-claude-code"
 VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/main/VERSION"
 ZIP_URL = f"https://github.com/{REPO}/archive/refs/heads/main.zip"
-YOURS = {"clippy.json", "link", "chats", "notes", "icons", "projects", ".git"}
+YOURS = {"clippy.json", "link", "chats", "notes", "icons", "projects", "search", ".git"}
 
 
 def here():

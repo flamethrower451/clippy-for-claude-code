@@ -357,6 +357,24 @@ class Watcher:
                 found["finished"].append((sid, s.at, self.name(s), "finished"))
         return found
 
+    def working(self):
+        """The ids of the sessions Claude is busy in right now."""
+        now, statuses, found, done = time.time(), self.statuses(), set(), set()
+        for s in sorted(self.sessions.values(), key=lambda s: s.at, reverse=True):
+            sid = s.path.stem
+            if sid in done:
+                continue
+            done.add(sid)
+            if (self.open.get(sid) or {}).get("status"):
+                busy = statuses[sid][0] == "busy"
+            else:
+                status, at = statuses.get(sid, (None, 0))
+                busy = now - s.at < RECENT and s.state not in ("idle", "done", "big_done", "pause", "question", "waiting") \
+                    and not (status == "idle" and at > s.at + 1)
+            if busy:
+                found.add(sid)
+        return found
+
     def current(self):
         """(key, state, text, title); a new key means something new happened."""
         now = time.time()
@@ -622,14 +640,14 @@ class Usage:
         return left, f"{line}  \u00b7  read {ago(now - at)}"
 
 
-def draw_badge(kind, count, scale):
-    """A small glossy pill: the sign, then how many."""
+def draw_badge(kind, count, scale, smooth=False):
+    """A small glossy pill: the sign, then how many. Without a count, only the sign."""
     sign, colour = BADGES[kind]
     k = 4 * scale
-    number = str(count) if count < 100 else "99+"
+    number = "" if count is None else str(count) if count < 100 else "99+"
     bold, tick = ImageFont.truetype("tahomabd.ttf", round(17 * k)), ImageFont.truetype("seguisym.ttf", round(17 * k))
     font = tick if kind == "finished" else bold
-    wide = font.getlength(sign) + bold.getlength(number) + 22 * k
+    wide = max(font.getlength(sign) + bold.getlength(number) + (22 if number else 16) * k, 27 * k)
     im = Image.new("RGBA", (round(wide), round(27 * k)))
     draw = ImageDraw.Draw(im)
     w, h = im.width - 1, im.height - 1
@@ -637,10 +655,11 @@ def draw_badge(kind, count, scale):
     draw.rounded_rectangle((2 * k, 2 * k, w - 2 * k, h - 2 * k), h / 2 - 2 * k, fill=colour)
     light = tuple(round(c + (255 - c) * 0.28) for c in colour)
     draw.rounded_rectangle((6 * k, 3.4 * k, w - 6 * k, 10 * k), 3.3 * k, fill=light)
-    draw.text((8 * k, h / 2), sign, font=font, fill="white", anchor="lm")
+    draw.text((8 * k, h / 2) if number else (w / 2, h / 2), sign, font=font, fill="white", anchor="lm" if number else "mm")
     draw.text((w - 8 * k, h / 2), number, font=bold, fill="white", anchor="rm")
     im = im.resize((round(im.width / 4), round(im.height / 4)), Image.Resampling.LANCZOS)
-    im.putalpha(im.getchannel("A").point(lambda a: 255 if a >= 128 else 0))
+    if not smooth:  # his own window can only be solid or see-through
+        im.putalpha(im.getchannel("A").point(lambda a: 255 if a >= 128 else 0))
     return im
 
 
@@ -865,6 +884,8 @@ class Clippy:
         self.label.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
 
         self.chat = Chat(root, watcher.root, self.config, self.save, exe)
+        self.chat.claude_window, self.chat.draw_badge = claude_window, draw_badge
+        self.chat.go, self.chat.open_badge = self.go, self.open_badge
         self.place()
         self.key = self.state = self.text = self.title = None
         self.leaving = False
@@ -1136,6 +1157,8 @@ class Clippy:
             row.picked = picked
         self.dark.set(self.chat.dark)
         option(box, "Dark chat window", self.dark, self.chat.switch_dark)
+        glow = tk.BooleanVar(win, self.config.get("glow", True))
+        option(box, "Pulsing green line beside projects Claude is working on", glow, lambda: (self.config.update(glow=glow.get()), self.save()))
         option(box, "Dark speech balloons (red, amber and green ones stay)", self.dark_notes, lambda: (self.save(), self.update_balloon()))
         box = section("Usage batteries")
         lines = ttk.Label(box, justify="left")
@@ -1183,6 +1206,8 @@ class Clippy:
                 found[kind] = [f for f in found[kind] if f[0] != sid]
             found["approve" if approve else "ask"].insert(0, (sid, at, title, "wants your OK" if approve else "has a question"))
         self.waiting = found
+        self.chat.set_working(self.watcher.working())
+        self.chat.set_badges({item[0]: (kind, item) for kind in reversed(BADGES) for item in found[kind]})
         counts = tuple((kind, len(found[kind])) for kind in BADGES if found[kind])
         if counts != self.counts:
             self.counts, self.pills = counts, []
@@ -1198,16 +1223,17 @@ class Clippy:
         return next((kind or "usage" for kind, pill, left, top in self.pills + self.batteries
                      if left <= x < left + pill.width and top <= y < top + pill.height), None)
 
-    def open_badge(self, kind, x, y):
-        """List what a badge counts; picking one goes to it."""
+    def open_badge(self, kind, x, y, items=None):
+        """List what a badge counts; picking one goes to it. `items` are only those of one project."""
+        items = self.waiting.get(kind, []) if items is None else items
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label={"approve": "Needs your OK", "ask": "Has a question for you", "finished": "Finished"}[kind], state="disabled")
-        for sid, at, name, text in self.waiting.get(kind, [])[:15]:
+        for sid, at, name, text in items[:15]:
             label = short(name, 40) if kind == "finished" else f"{short(name, 34)}:  {short(text, 70)}"
             menu.add_command(label=label, command=lambda sid=sid, at=at: self.go(kind, sid, at))
         if kind != "approve":
             menu.add_separator()
-            menu.add_command(label="Clear these", command=lambda: self.clear(self.waiting.get(kind, [])))
+            menu.add_command(label="Clear these", command=lambda: self.clear(items))
         menu.tk_popup(x, y)
 
     def clear(self, items):

@@ -6,6 +6,7 @@ questions shown in the window. It never reads or stores your sign-in; Claude Cod
 """
 import ctypes
 import json
+import math
 import os
 import queue
 import re
@@ -19,11 +20,13 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.parse import urlencode
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 import built
+import dock
 import icons
 import notes
+import search
 
 HERE = Path(__file__).resolve().parent
 NO_PROJECT = "No project"
@@ -379,6 +382,8 @@ class Turn:
 
 class Chat:
     def __init__(self, root, projects, config, save, exe=None):
+        self.index = search.Index(HERE / "search")
+        self.dock, self.docked, self.following = dock.Dock(lambda: self.claude_window()), False, False
         self.root, self.projects, self.config, self.save = root, Path(projects), config, save
         self.exe = exe or find_claude()
         self.signed_in = None
@@ -390,6 +395,9 @@ class Chat:
         self.wanted = None  # a conversation to show once it has been found
         self.scanning = False
         self.sections, self.pictures = Sections(), {}
+        self.working, self.bars, self.glowing = set(), {}, False
+        self.spots = {}  # where the badges are in a heading's picture
+        self.badges = {}  # session -> (kind, what Clippy knows about it): the same ones as on his corner
         self.pump()
 
     # what Clippy should act out
@@ -448,8 +456,12 @@ class Chat:
             self.build()
             self.check_sign_in()
             self.refresh_forever()
+        self.follow_claude()
         waiting = next((c for c in self.conversations if c.asks), None) \
             or max((c for c in self.conversations if c.unread), key=lambda c: c.unread, default=None)
+        if self.docked and not (waiting and waiting.asks):
+            self.dock.bring_up()
+            return
         self.win.deiconify()
         self.win.lift()
         self.win.focus_force()
@@ -470,7 +482,7 @@ class Chat:
         shown, c = self.is_open(), self.current
         if c:
             c.draft = self.entry.get("1.0", "end-1c")
-        if keep:
+        if keep and not self.docked:
             self.config[self.place] = self.win.geometry()
         self.win.destroy()
         self.current, self.rows, self.asked, self.shown = None, None, None, None
@@ -496,9 +508,88 @@ class Chat:
         """Where the window's size and position are kept; the list has its own."""
         return "list" if self.list_only else "chat"
 
+    # stuck to the Claude window
+    def claude_window(self):
+        return None  # Clippy hands over his own way of finding it
+
+    def dock_width(self):
+        kept = re.match(r"\d+", self.config.get("list") or "")
+        return max(int(kept[0]) if kept else 0, round(300 * zoom * self.root.winfo_fpixels("1i") / 96))
+
+    def stick(self):
+        if self.dock.state() == "gone":
+            messagebox.showinfo("Clippy", "Open the Claude app first, then press this again.", parent=self.win)
+            return
+        self.config["list"] = self.win.geometry()
+        self.config["stuck"] = True
+        self.save()
+        self.follow_claude()
+
+    def unstick(self, redraw=True):
+        """Back to a window of its own, where it is."""
+        self.config["stuck"] = False
+        width, height, x, y = map(int, re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", self.win.geometry()).groups())
+        self.config["list"] = f"{width - dock.TUCK}x{height}+{x}+{y}"
+        self.docked = False
+        self.dock.let_go()
+        self.win.geometry(self.config["list"])
+        self.win.update_idletasks()
+        self.save()
+        if redraw:
+            self.restyle(keep=False)
+            self.win.deiconify()
+            self.win.lift()
+
+    def follow_claude(self):
+        if not self.following:
+            self.following = True
+            self.follow()
+
+    def follow(self):
+        """Runs only while the list is meant to be stuck."""
+        if not self.config.get("stuck") or not self.list_only or self.win is None:
+            self.following = False
+            return
+        wait = 1000
+        if self.docked or self.is_open():
+            state = self.dock.state()
+            if state == "gone":
+                if self.docked:  # Claude was closed: carry on as a normal window until it is back
+                    self.docked = False
+                    self.dock.let_go()
+                    self.restyle(keep=False)
+                    self.win.deiconify()
+            elif not self.docked:
+                self.docked = True
+                self.restyle(keep=False)
+                wait = 15
+            elif state == "hidden":
+                self.dock.uncover()
+                if self.is_open():
+                    self.win.withdraw()
+                wait = 150
+            else:
+                width = self.dock_width()
+                self.dock.make_room(width)
+                self.dock.settle(width)
+                if not self.is_open():
+                    self.win.deiconify()
+                    self.dock.front = None
+                own = int(self.win.frame(), 16)
+                self.dock.attach(own, width)
+                self.dock.together(own)
+                wait = self.dock.pause()
+        self.root.after(wait, self.follow)
+
+    def retake(self):
+        if self.win is not None and self.dock.retake(self.tree.winfo_rooty() - self.win.winfo_rooty()):
+            self.root.after(15, self.retake)
+
     def set_list_only(self, on):
         if on == self.list_only:
             return
+        if self.docked:
+            self.unstick(redraw=False)
         width, height, x, y = map(int, re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", self.win.geometry()).groups())
         self.config[self.place] = self.win.geometry()
         self.config["list_only"] = on
@@ -527,7 +618,7 @@ class Chat:
     def set_size(self, name):
         self.config["chat_size"] = name
         self.save()
-        self.pictures = {}
+        self.pictures, self.spots = {}, {}
         self.restyle()
 
     def set_order(self, by_name):
@@ -547,11 +638,16 @@ class Chat:
         zoom = SIZES.get(self.config.get("chat_size"), 1.0)
         self.win = win = tk.Toplevel(self.root, bg=BEIGE)
         win.title("Clippy")
+        if self.docked:
+            win.overrideredirect(True)  # no title bar of its own: Claude's buttons work for both
         size, x, y = re.fullmatch(r"(\d+x\d+)\+(-?\d+)\+(-?\d+)", self.config.get(self.place) or "900x620+200+120").groups()
         left, top, wide, high = (ctypes.windll.user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         on_screen = left - 100 < int(x) < left + wide - 200 and top - 20 < int(y) < top + high - 100
-        win.geometry(f"{size}+{x}+{y}" if on_screen else size)
-        win.minsize(round((270 if self.list_only else 620) * zoom ** 1.3), round((300 if self.list_only else 400) * zoom))
+        if self.docked:
+            win.geometry("{}x{}+{}+{}".format(*self.dock.beside(self.dock_width())))
+        else:
+            win.geometry(f"{size}+{x}+{y}" if on_screen else size)
+        win.minsize(1, 1) if self.docked else win.minsize(round((270 if self.list_only else 620) * zoom ** 1.3), round((300 if self.list_only else 400) * zoom))
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
         win.bind("<FocusIn>", lambda e: self.seen())
@@ -575,13 +671,22 @@ class Chat:
                             darkcolor="#55575f", gripcount=0, arrowsize=round(13 * k))
             style.map(bar, background=[("active", "#6d7079")])
 
+        if self.docked:
+            win.bind("<Configure>", lambda e: self.dock.covered and self.root.after(30, self.retake) if e.widget is win else None)
         header = tk.Frame(win, bg=BLUE)
         header.pack(fill="x")
+        if self.docked:  # the part that lies behind Claude
+            tk.Frame(header, bg=BLUE, width=dock.TUCK).pack(side="right", fill="y")
+            tk.Frame(win, bg=BEIGE, width=dock.TUCK).pack(side="right", fill="y")
         self.heading = tk.Label(header, bg=BLUE, fg="white", font=("Tahoma", pt(11), "bold"), anchor="w", padx=10, pady=6)
         look = tk.Button(header, text="Light" if self.dark else "Dark", font=("Tahoma", pt(9)), command=self.switch_dark)
         look.pack(side="right", padx=(0, 6), pady=4)
-        tk.Button(header, text="Show chat" if self.list_only else "Hide chat", font=("Tahoma", pt(9)),
-                  command=lambda: self.set_list_only(not self.list_only)).pack(side="right", padx=(0, 6), pady=4)
+        if self.list_only:
+            tk.Button(header, text="Unstick" if self.docked else "Stick to Claude", font=("Tahoma", pt(9)),
+                      command=self.unstick if self.docked else self.stick).pack(side="right", padx=(0, 6), pady=4)
+        if not self.docked:
+            tk.Button(header, text="Show chat" if self.list_only else "Hide chat", font=("Tahoma", pt(9)),
+                      command=lambda: self.set_list_only(not self.list_only)).pack(side="right", padx=(0, 6), pady=4)
         for text, command in () if self.list_only else (("Upload to GitHub…", lambda x, y: self.upload_project(self.current.project[0])), ("Fresh start…", self.fresh_menu), ("Move to project…", self.move_menu)):
             button = tk.Button(header, text=text, font=("Tahoma", pt(9)))
             button.configure(command=lambda b=button, c=command: c(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
@@ -604,8 +709,24 @@ class Chat:
         self.sort_button = tk.Button(bar, text="Sort: A–Z" if self.config.get("by_name") else "Sort: newest", font=("Tahoma", pt(9)),
                                      command=lambda: self.set_order(not self.config.get("by_name")))
         self.sort_button.pack(side="left")
+        line = tk.Frame(left, bg=BEIGE)
+        line.pack(fill="x", pady=(0, 5))
+        tk.Label(line, text="Search", bg=BEIGE, font=("Tahoma", pt(9))).pack(side="left", padx=(0, 5))
+        self.found = tk.Label(line, bg=BEIGE, fg="#55553f", font=("Tahoma", pt(8)))
+        self.found.pack(side="right", padx=(5, 0))
+        self.finder = tk.Entry(line, font=("Tahoma", pt(9)), width=8)
+        self.finder.insert(0, " ".join(self.words))
+        self.finder.pack(side="left", fill="x", expand=True)
+        self.finder.bind("<KeyRelease>", self.typed)
+        self.finder.bind("<Escape>", lambda e: (self.finder.delete(0, "end"), self.search(), "break")[-1] if self.finder.get() else None)
+        self.finder.bind("<Button-1>", lambda e: (self.win.focus_force(), self.finder.focus_set())[0])
         holder = tk.Frame(left)
         holder.pack(fill="both", expand=True)
+        if self.docked:  # drag any bare part and Claude comes along
+            for part in (header, self.heading, panes, left, bar, line, *(w for w in line.winfo_children() if isinstance(w, tk.Label))):
+                part.bind("<Button-1>", lambda e: (self.dock.grab(), "break")[1])
+                part.bind("<B1-Motion>", lambda e: (self.dock.drag(), "break")[1])
+                part.bind("<ButtonRelease-1>", lambda e: (self.dock.drop(), "break")[1])
         self.tree = ttk.Treeview(holder, show="tree", selectmode="browse", style=tree)
         scroll = ttk.Scrollbar(holder, style=bar_style, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
@@ -617,6 +738,8 @@ class Chat:
                                 font=("Tahoma", pt(9), "bold"))
         for colour, (light, dark, _) in COLOURS.items():
             self.tree.tag_configure("colour " + colour, background=dark if self.dark else light, foreground="white" if self.dark else "black")
+        self.tree.tag_configure("found", background="#8a6d00" if self.dark else "#ffe14d", foreground="white" if self.dark else "black",
+                                font=("Tahoma", pt(9), "bold"))
         self.tree.tag_configure("bar", foreground="#55575f" if self.dark else "#b9b6a4", font=("Tahoma", pt(5)))
         self.tree.tag_configure("finished", foreground="#6fae7c" if self.dark else "#3f7d4c", font=("Tahoma", pt(9), "bold italic"))
         self.tree.tag_configure("finished chat", foreground="#7d7f86" if self.dark else "#8f8f86", font=("Tahoma", pt(8), "italic"))
@@ -624,7 +747,7 @@ class Chat:
         self.tree.bind("<<TreeviewSelect>>", self.picked)
         self.tree.bind("<Button-3>", self.tree_menu)
         self.tree.bind("<Double-1>", self.double)
-        self.tree.bind("<ButtonPress-1>", lambda e: setattr(self, "carrying", self.tree.identify_row(e.y)))
+        self.tree.bind("<ButtonPress-1>", self.press)
         self.tree.bind("<B1-Motion>", self.carry)
         self.tree.bind("<ButtonRelease-1>", self.drop)
         panes.add(left, width=round(285 * k), minsize=round(170 * k))
@@ -663,6 +786,7 @@ class Chat:
         text.tag_configure("bold", font=("Tahoma", pt(10), "bold"))
         text.tag_configure("title", font=("Tahoma", pt(11), "bold"), spacing1=6)
         text.tag_configure("code", font=("Consolas", pt(10)), background="#2c2e34" if self.dark else "#f1f1ec")
+        text.tag_configure("found", background="#8a6d00" if self.dark else "#ffe14d")
         text.tag_configure("hint", foreground="#85857a", justify="center", spacing1=40)
         if not self.list_only:
             panes.add(right, minsize=round(330 * k))
@@ -671,6 +795,8 @@ class Chat:
         self.select(Conversation(self.folder_of("~")))
 
     def close(self):
+        if self.docked:
+            return  # it goes when Claude does
         self.config[self.place] = self.win.geometry()
         self.save()
         self.win.withdraw()
@@ -765,6 +891,47 @@ class Chat:
         if c and c.path in found and not c.turn and found[c.path][0] != c.size:
             self.load(c)
 
+    # searching
+    words, hits, opened, search_job = (), {}, (), None
+
+    def typed(self, _=None):
+        if self.search_job:
+            self.root.after_cancel(self.search_job)
+        self.search_job = self.root.after(300, self.search)
+
+    def search(self):
+        """Show only the projects and chats that hold every word, with the projects marked."""
+        typed = self.finder.get().casefold()
+        words = tuple(typed.split()) if len(typed.strip()) > 1 else ()
+        if words == self.words:
+            return
+        if words and not self.words:
+            self.opened = [n for n in self.tree.get_children() if self.tree.item(n, "open")]
+        self.words, self.hits = words, {}
+        self.fill_tree()
+        if not words:
+            for node in self.tree.get_children():
+                self.tree.item(node, open=node in self.opened)
+            self.found.configure(text="")
+            return self.show()
+        self.found.configure(text="looking…")
+        chats = {c.sid: (c.path, f"{c.title or ''} {c.project[1]} {self.names.get(c.project[0], '')}".casefold())
+                 for c in self.conversations if c.sid and c.path}
+
+        def then(result):
+            if words == self.words:
+                self.hits = {} if isinstance(result, Exception) else result
+                self.fill_tree()
+                shown = [n for p in self.tree.get_children() for n in self.tree.get_children(p)]
+                self.found.configure(text=f"{len(shown)} chat{'s' if len(shown) != 1 else ''}" if shown else "nothing found")
+                self.tree.yview_moveto(0)
+                self.show()
+        return self.run_quietly(lambda: self.index.find(chats, words), then)
+
+    def matches(self, c):
+        name = f"{c.title or ''} {self.names.get(c.project[0], c.project[1])}".casefold()
+        return not self.words or c.sid in self.hits or all(search.start(word).search(name) for word in self.words)
+
     def fill_tree(self):
         filed, changed = self.config.setdefault("filed", {}), False
         groups, names, made, self.folders = {}, {}, {}, {}
@@ -786,7 +953,8 @@ class Chat:
             self.save()
         self.members = {key: list(members) for key, members in groups.items()}
         finished = sorted((c for c in self.conversations if self.is_finished(c)), key=lambda c: -c.when)
-        groups = {key: [c for c in members if not self.is_finished(c)] for key, members in groups.items()}
+        finished = [c for c in finished if self.matches(c)]
+        groups = {key: [c for c in members if not self.is_finished(c) and self.matches(c)] for key, members in groups.items()}
         order = sorted((((key, names[key]), members) for key, members in groups.items() if members or key in made),
                        key=lambda g: -max([c.when for c in g[1]] + [made.get(g[0][0], 0)]))
         if self.config.get("by_name"):
@@ -794,33 +962,43 @@ class Chat:
         hidden, starred = self.config.get("hidden", {}), self.config.get("starred", [])
         order = [g for g in order if g[0][0] not in hidden or any(c.when > hidden[g[0][0]] or c.turn for c in g[1])
                  or made.get(g[0][0], 0) > hidden[g[0][0]]]
+        if self.words:
+            order = [g for g in order if g[1] or all(search.start(word).search(g[0][1].casefold()) for word in self.words)]
         order.sort(key=lambda g: g[0][0] not in starred)  # keeps the order within each half
         latest = max((c for _, members in order for c in members), key=lambda c: c.when, default=None)
         rows, self.nodes, colours = [], {}, self.config.get("colours", {})
 
         def row(parent, c, tag, extra=""):
             node = "c:" + str(c.sid or id(c))
-            mark = "❗ " if c.asks else "✎ " if c.turn else "✉ " if c.unread else ""
+            if self.words and self.hits.get(c.sid):
+                extra += f"  ({self.hits[c.sid]}×)"
+            mark = "❗ " if c.asks and c.sid not in self.badges else "✎ " if c.turn else "✉ " if c.unread else ""
             day = datetime.fromtimestamp(c.when)
             when = f"{day:%H:%M}" if day.date() == datetime.now().date() else f"{day.day} {day:%b}"
             rows.append((parent, node, f" {mark}{c.title or 'New chat'}{extra}  · {when}", ("unread",) if c.unread else (tag,) if tag else (),
-                         "dot" if tag == "newest" else "blank"))
+                         "b:" + self.badges[c.sid][0] if c.sid in self.badges else "dot" if tag == "newest" else "blank"))
             self.nodes[node] = c
+
+        def badged(members):
+            """What to add to a heading's icon: how many of each badge are under it."""
+            kinds = [self.badges[c.sid][0] for c in members if c.sid in self.badges]
+            return "".join(f"|{kind} {kinds.count(kind)}" for kind in ("approve", "ask", "finished") if kind in kinds)
 
         for (key, name), members in order:
             members = sorted(members, key=lambda c: -c.when)
-            real, tucked = key != "~", key in self.config.get("tucked", [])
-            seen = [c for i, c in enumerate(members) if not (real and tucked and i) or c.asks or c.turn or c.unread or c is self.current]
+            real, tucked = key != "~", key in self.config.get("tucked", []) and not self.words
+            seen = [c for i, c in enumerate(members) if not (real and tucked and i) or c.asks or c.turn or c.unread or c.sid in self.badges or c.sid in self.working or c is self.current]
             count = f"{len(seen)} of {len(members)}" if len(seen) < len(members) else len(members)
             rows.append(("", "p:" + key, f" {'★ ' if key in starred else ''}{name}  ({count})",
-                         ("project", "colour " + colours[key]) if colours.get(key) in COLOURS else ("project",), "p:" + key))
+                         ("project", "found") if self.words else ("project", "colour " + colours[key]) if colours.get(key) in COLOURS else ("project",), "p:" + key + badged(members)))
             self.nodes["p:" + key] = members
             for c in seen:
                 newest = c is latest or c is members[0] and len(members) > 1
                 row("p:" + key, c, "newest" if newest else "older" if real and c is not members[0] else "")
         if finished:
             rows.append(("", "bar", "\u2500" * 90, ("bar",), ""))
-            rows.append(("", "done", f" Completed  ({len(finished)})", ("finished",), "p:done"))
+            rows.append(("", "done", f" Completed  ({len(finished)})", ("finished",), "p:done" + badged(finished)))
+            self.nodes["done"] = finished
             for c in finished:
                 key = c.project[0]
                 row("done", c, "finished chat", "" if key == "~" else f"  [{names[key]}]")
@@ -841,7 +1019,10 @@ class Chat:
                 self.tree.move(node, parent, place[parent])
             else:
                 self.tree.insert(parent, place[parent], node, text=label, tags=tags, image=image,
-                                 open=first and node.startswith("p:") and place[""] < 3)
+                                 open=bool(self.words) or first and node.startswith("p:") and place[""] < 3)
+        if self.words:
+            for node in self.tree.get_children():
+                self.tree.item(node, open=True)
         self.mark_current()
 
     def is_finished(self, c):
@@ -864,11 +1045,93 @@ class Chat:
             return ""
         if icon not in self.pictures:
             size = round(19 * zoom * self.root.winfo_fpixels("1i") / 96)
-            key = icon[2:]
-            made = icons.dot(size, icons.GREEN if icon == "dot" else None) if icon in ("dot", "blank") else \
-                icons.project(key, self.names.get(key, ""), self.folders.get(key, key), size)
+            key, *badges = icon[2:].split("|")
+            if icon.startswith("b:"):
+                pill = self.draw_badge(key, None, size / 27, smooth=True)
+                made = Image.new("RGBA", (max(size, pill.width), size))
+                made.paste(pill, ((made.width - pill.width) // 2, (size - pill.height) // 2))
+            elif icon in ("dot", "blank"):
+                made = icons.dot(size, icons.GREEN if icon == "dot" else None)
+            else:
+                made = icons.project(key, self.names.get(key, ""), self.folders.get(key, key), size)
+            for badge in badges:
+                kind, count = badge.split()
+                pill = self.draw_badge(kind, int(count), size / 27, smooth=True)
+                wider = Image.new("RGBA", (made.width + 3 + pill.width, size))
+                wider.paste(made, (0, 0))
+                wider.paste(pill, (made.width + 3, (size - pill.height) // 2))
+                self.spots.setdefault(icon, []).append((made.width + 3, wider.width, kind))
+                made = wider
             self.pictures[icon] = ImageTk.PhotoImage(made, master=self.root)
         return self.pictures[icon]
+
+    def set_badges(self, badges):
+        before, self.badges = self.badges, badges
+        if {sid: b[0] for sid, b in before.items()} != {sid: b[0] for sid, b in badges.items()}:
+            if self.win is not None and hasattr(self, "nodes"):
+                self.fill_tree()
+
+    # the green line beside whatever is being worked on
+    def set_working(self, sids):
+        sids = sids | {c.sid for c in self.conversations if c.turn and not c.asks}
+        if sids != self.working:
+            self.working = sids
+            if self.win is not None and hasattr(self, "nodes"):
+                self.fill_tree()
+        if sids and not self.glowing and self.config.get("glow", True) and self.is_open():
+            self.glowing = True
+            self.glow()
+
+    def glow(self):
+        """Breathes about once in a second and a half. Only runs while there is something to show."""
+        going = self.working and self.config.get("glow", True) and self.is_open()
+        rows = [node for node, target in self.nodes.items() if any(
+            c.sid in self.working for c in (target if isinstance(target, list) else [target]))] if going and hasattr(self, "nodes") else []
+        spots = {node: box for node in rows if self.tree.exists(node) and (box := self.tree.bbox(node))}
+        for node in [n for n, bar in self.bars.items() if n not in spots or not bar.winfo_exists()]:
+            self.bars.pop(node).destroy()
+        dim, bright = ((24, 60, 34), (70, 255, 120)) if self.dark else ((190, 232, 196), (0, 190, 60))
+        share = (1 - math.cos(time.monotonic() * 2 * math.pi / 1.5)) / 2
+        colour = "#%02x%02x%02x" % tuple(round(a + (b - a) * share) for a, b in zip(dim, bright))
+        for node, (_, y, _, high) in spots.items():
+            if node not in self.bars:
+                self.bars[node] = tk.Frame(self.tree)
+            bar, place = self.bars[node], (y, high)
+            bar.configure(bg=colour)
+            if getattr(bar, "spot", None) != place:
+                bar.spot = place
+                bar.place(x=1, y=y, width=max(4, round(4 * zoom * self.root.winfo_fpixels("1i") / 96)), height=high)
+        if going:
+            self.root.after(70, self.glow)
+        else:
+            self.glowing = False
+
+    def press(self, e):
+        """A click on a badge goes to what it is about, just like on Clippy's corner."""
+        node = self.carrying = self.tree.identify_row(e.y)
+        if self.tree.identify_element(e.x, e.y) != "image":
+            return None
+        target = self.nodes.get(node)
+        if isinstance(target, Conversation):
+            if target.sid not in self.badges:
+                return None
+            kind, item = self.badges[target.sid]
+            items = [item]
+        else:
+            left = e.x
+            while left > 0 and self.tree.identify_element(left - 1, e.y) == "image":
+                left -= 1
+            icon = next((r[4] for r in self.rows if r[1] == node), "")
+            kind = next((kind for a, b, kind in self.spots.get(icon, []) if a <= e.x - left < b), None)
+            items = [self.badges[c.sid][1] for c in target or [] if c.sid in self.badges and self.badges[c.sid][0] == kind]
+            if not items:
+                return None
+        self.carrying = ""
+        if len(items) == 1:
+            self.go(kind, *items[0][:2])
+        else:
+            self.open_badge(kind, e.x_root, e.y_root, items)
+        return "break"
 
     def open_in_claude(self, c):
         try:
@@ -924,6 +1187,8 @@ class Chat:
         for c in chats:
             for kept in ("filed", "completed"):
                 self.config.get(kept, {}).pop(c.sid, None)
+            if c.sid:
+                self.index.forget(c.sid)
         self.save()
         self.fill_tree()
         if self.current in chats:
@@ -980,7 +1245,9 @@ class Chat:
         self.redraw_icon(key)
 
     def redraw_icon(self, key):
-        self.pictures.pop("p:" + key, None)
+        for icon in [i for i in self.pictures if i.split("|")[0] == "p:" + key]:
+            del self.pictures[icon]
+            self.spots.pop(icon, None)
         self.rows = [None]
         self.fill_tree()
 
@@ -1511,6 +1778,17 @@ class Chat:
         text.configure(state="disabled")
         if at_end:
             text.see("end")
+        last = None
+        for word in self.words:  # point the words out in the chat too
+            at = "end"
+            for _ in range(200):
+                at = text.search((r"\m" if word[0].isalnum() else "") + re.escape(word), at, "1.0", backwards=True, nocase=True, regexp=True)
+                if not at:
+                    break
+                text.tag_add("found", at, f"{at}+{len(word)}c")
+                last = last or at
+        if last and at_end:
+            text.see(last)
         self.show_ask()
         self.show_state()
 
@@ -1745,6 +2023,8 @@ class Chat:
         self.fill_tree()
 
     def shut_down(self):
+        if self.docked:
+            self.dock.let_go()
         for c in self.conversations:
             if c.turn:
                 c.turn.stopped = True

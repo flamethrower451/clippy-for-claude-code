@@ -8,6 +8,7 @@ Microsoft's Office paperclip, back on your Windows desktop and acting out what [
 
 - **Acts out Claude's work** across all your sessions. There is only ever one Clippy; they take turns.
 - **Tells you when you're needed.** Badges on his corner count approvals (red `!`), questions (amber `?`) and finished tasks (green tick). Click one to go there.
+- A pulsing green line marks the projects and chats Claude is working on. You can turn it off in Settings.
 - **Shows what is left of your limits**: two small batteries for the 5-hour and weekly limits. Click them for reset times.
 - **Chats.** Click him to read and continue your conversations, with permission questions shown in the window. Light or dark, in three sizes.
 - **Keeps your projects tidy.** Icons for each project, the newest chat in green, A to Z or newest order, and a Completed area for chats you are done with. He can make a project out of a chat by finding the folder the app was built in, even when it covers several.
@@ -53,6 +54,9 @@ To send messages from his chat, click **Sign in** in it once. Claude Code handle
 - A project can cover several folders, for work that spans more than one. Right-click it and open **Other folders it covers**.
 - Right-click a chat to **open it in the Claude app**, or a project to open its newest chat there.
 - **Hide chat** leaves only the project list. Double-click a chat to open it in the Claude app; new chats start there too.
+- **Search** finds words in all your chats and marks the projects that have them. It keeps a small text copy on your PC to stay quick.
+- With the chat hidden, **Stick to Claude** fixes the list to the side of the Claude window. They move, resize and minimise together, and you can drag both by the top of the list.
+- The same **!**, **?** and tick badges as on Clippy's corner show beside projects and chats. Click one to go there.
 - **Star** a project to keep it at the top. **Delete project...** moves its chats to the Recycle Bin and never touches its folder.
 - The microphone button opens Windows' voice typing, which sends your voice to Microsoft. It isn't the Claude app's dictation and may not work as well, so check the text before sending.
 - Give a project's bar a colour, so the important ones stand out: right-click it, **Colour**.
@@ -84,6 +88,7 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 | `notes.py` | Sums up conversations without using Claude |
 | `music.py` | Notices when a music app is making sound; add yours to `PLAYERS` |
 | `mod/` | The Claude Code add-on. It listens for "waiting", "finished" and limit readings, and adds nothing to requests |
+| `search.py`, `dock.py` | Search, and sticking to the Claude window |
 | `updater.py` | Gets a new version from GitHub when you ask |
 | `make_animations.py`, `make_preview.py` | Build the added moves and the preview (these need numpy) |
 | `art/`, `sheets/` | The original sprites, and the added ones |
