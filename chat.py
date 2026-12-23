@@ -129,6 +129,25 @@ def open_in_app(config_dir):
 FINISHED = {"completed", "complete", "finished", "done", "resolved"}  # sidebar sections in the Claude app
 
 
+def app_data():
+    """Folders where the Claude app may keep its own files."""
+    local, roaming = Path(os.environ.get("LOCALAPPDATA", "")), Path(os.environ.get("APPDATA", ""))
+    return [*local.glob("Claude-Data/*/"), *roaming.glob("Claude/"), *local.glob("Packages/Claude_*/LocalCache/Roaming/Claude/")]
+
+
+def app_link(sid):
+    """The link that opens a conversation in the Claude app."""
+    for folder in app_data():
+        for saved in folder.glob("claude-code-sessions/*/*/local_*.json"):
+            try:
+                known = json.loads(saved.read_text("utf-8"))
+                if known.get("cliSessionId") == sid and not known.get("isArchived"):
+                    return f"claude://code/continue?session={saved.stem}"
+            except (OSError, ValueError, AttributeError):
+                pass
+    return "claude://resume?" + urlencode({"session": sid})  # archived there, or never opened there: the app brings it in
+
+
 class Sections:
     """Which conversations you filed under a section such as "Finished" in the Claude app's sidebar. Only reads."""
 
@@ -800,6 +819,12 @@ class Chat:
             self.pictures[icon] = ImageTk.PhotoImage(made, master=self.root)
         return self.pictures[icon]
 
+    def open_in_claude(self, c):
+        try:
+            os.startfile(app_link(c.sid))
+        except OSError:
+            messagebox.showerror("Clippy", "I couldn't open the Claude app. Is it installed?", parent=self.win)
+
     def star(self, key):
         starred = self.config.setdefault("starred", [])
         if key in starred:
@@ -1178,6 +1203,9 @@ class Chat:
         menu = tk.Menu(self.win, tearoff=False)
         if isinstance(target, Conversation):
             self.select(target)
+            if target.path:
+                menu.add_command(label="Open in the Claude app", command=lambda: self.open_in_claude(target))
+                menu.add_separator()
             move = tk.Menu(menu, tearoff=False)
             self.project_choices(move, target)
             menu.add_command(label="Make a project from this chat…", command=lambda: self.project_from(target))
@@ -1190,6 +1218,10 @@ class Chat:
                 menu.add_command(label="Delete this chat…", command=lambda: self.delete_chats([target], f"the chat \u201c{target.title}\u201d"))
         elif node.startswith("p:"):
             key = node[2:]
+            newest = max((c for c in self.members.get(key, []) if c.path), key=lambda c: c.when, default=None)
+            if newest:
+                menu.add_command(label="Open newest chat in the Claude app", command=lambda: self.open_in_claude(newest))
+                menu.add_separator()
             ink = tk.Menu(menu, tearoff=False)
             self.colour_choices(ink, key)
             if key != "~":
