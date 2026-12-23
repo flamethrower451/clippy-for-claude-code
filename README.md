@@ -57,6 +57,10 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 | `make_animations.py`, `make_preview.py` | Build the added moves and the preview (these need numpy) |
 | `art/`, `sheets/` | The original sprites, and the added ones |
 
+## Licence
+
+The code is under the [MIT licence](LICENSE): fork it, change it and share it. That does **not** cover the pictures (`art/`, `sheets/`, the icon and the preview), which are Microsoft's Clippy or built from him.
+
 ## Credits
 
 **Clippy (Clippit) and his original artwork were created for Microsoft Office and belong to Microsoft.** The added moves here are built from that artwork. This is a free, unofficial fan project, not affiliated with, sponsored or endorsed by Microsoft or Anthropic. If you hold rights to anything here and want it taken down, please open an issue.

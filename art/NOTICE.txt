@@ -1,0 +1,1 @@
+The MIT licence of this project covers its code only. Clippy and his artwork belong to Microsoft, and the pictures here, including those built from his artwork, are not licensed for reuse by this project.
