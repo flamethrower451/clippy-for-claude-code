@@ -1,0 +1,5 @@
+{
+  "name": "clippy-desktop",
+  "owner": { "name": "Clippy" },
+  "plugins": [{ "name": "clippy", "source": "./", "description": "Connects the desktop Clippy to every session." }]
+}

@@ -1,0 +1,1267 @@
+"""Clippy's chat window: your projects and conversations, without opening the Claude app.
+
+Reads the conversations Claude Code saves under ~/.claude/projects. To send a message it runs
+Claude Code itself (claude -p) in that conversation's folder for one turn, with permission
+questions shown in the window. It never reads or stores your sign-in; Claude Code keeps that.
+"""
+import ctypes
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import threading
+import time
+import tkinter as tk
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+from urllib.parse import urlencode
+
+import notes
+
+HERE = Path(__file__).resolve().parent
+NO_PROJECT = "No project"
+BEIGE, BLUE, CREAM = "#ece9d8", "#1f5fd0", "#ffffe1"
+DARK = {BEIGE: "#26272b", CREAM: "#3a3524", BLUE: "#1b3f86", "#55553f": "#b9b9ae"}
+PAGE, INK, BUTTON = "#1b1c1f", "#e6e6e3", "#3b3d44"  # dark mode
+MODES = {"Ask me first": "manual", "Edits are fine": "acceptEdits", "Auto": "auto", "Only plan": "plan"}
+HIDDEN = re.compile(r"<(system-reminder|local-command-[a-z]+|command-[a-z]+|ide_[a-z_]+)>.*?</\1>", re.S)
+NO_WINDOW = 0x08000000
+NEW_CONSOLE = 0x00000010
+
+
+UPLOAD = """Please put this project on GitHub as a new {seen} repository called "{name}", so that {who}.
+
+Work through it in this order:
+1. Look through the project: what it is, how it is run, and what it depends on.
+2. Check every file that would go up, and any git history, for passwords, keys, tokens, email addresses, personal paths, private notes and chats, and for files that belong to someone else. Leave out what should not go up, with a .gitignore, and never delete my files. Notes made by Clippy (the notes folder) stay out.
+3. Fix whatever would stop it working on another computer, such as paths that only exist here, and check that it still works.
+4. Write a clear README: what it does, what is needed, how to install it step by step, and how to use it. Don't choose a licence for me: ask.
+5. Show me a short list of what will go up and anything I should know, and wait for my OK.
+6. Then create the repository with the GitHub CLI (gh) and push it. If it is already on GitHub, tell me before changing anything. Give me the link at the end."""
+
+
+def darken(widget):
+    """Give a finished window, or part of one, its dark colours."""
+    kind = widget.winfo_class()
+    if not isinstance(widget, ttk.Widget) and kind != "Menu":
+        if kind == "Button":
+            widget.configure(bg=BUTTON, fg=INK, activebackground="#50535c", activeforeground="white", disabledforeground="#85868c")
+        elif kind == "Menubutton":
+            widget.configure(bg=BUTTON, fg=INK, activebackground="#50535c", activeforeground="white", highlightthickness=0)
+        elif kind == "Text":
+            widget.configure(bg=PAGE, fg=INK, insertbackground=INK)
+        elif kind == "Entry":
+            widget.configure(bg=PAGE, fg=INK, insertbackground=INK, readonlybackground="#2e3035")
+        else:
+            back = str(widget.cget("bg"))
+            if back in DARK:
+                widget.configure(bg=DARK[back])
+            if kind in ("Label", "Radiobutton", "Checkbutton"):
+                fore = str(widget.cget("fg"))
+                widget.configure(fg="white" if fore == "white" else DARK.get(fore, INK))
+            if kind in ("Radiobutton", "Checkbutton"):
+                widget.configure(selectcolor=PAGE, activebackground=DARK.get(back, back), activeforeground="white")
+            if kind == "Frame" and int(str(widget.cget("highlightthickness"))):
+                widget.configure(highlightbackground="#6b5f2e")
+    if kind == "Toplevel":
+        widget.update_idletasks()
+        on = ctypes.c_int(1)  # the title bar
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(widget.frame(), 16)), 20, ctypes.byref(on), 4)
+    for child in widget.winfo_children():
+        darken(child)
+
+
+# ---------------------------------------------------------------- Claude Code on disk
+
+def find_claude():
+    """The newest Claude Code program: the one the desktop app keeps, or an installed one."""
+    base = Path(os.environ.get("LOCALAPPDATA", ""))
+    found = list(base.glob("Claude-Data/*/claude-code/*/*/claude.exe"))
+    found += base.glob("Packages/Claude_*/LocalCache/*/Claude*/claude-code/*/*/claude.exe")
+    if found:
+        return str(max(found, key=lambda p: ([int(n) for n in re.findall(r"\d+", p.parts[-3])], p.stat().st_mtime)))
+    return shutil.which("claude")
+
+
+def clean_env():
+    """Without variables of a Claude session that may have started Clippy."""
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
+
+
+def open_in_app(config_dir):
+    """Ids of the conversations a running Claude app or terminal holds open."""
+    ids = set()
+    for path in Path(config_dir).glob("sessions/*.json"):
+        try:
+            data = json.loads(path.read_text("utf-8"))
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(data["pid"]))
+            if handle:
+                code = ctypes.c_ulong()
+                ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                ctypes.windll.kernel32.CloseHandle(handle)
+                if code.value == 259:
+                    ids.add(data["sessionId"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return ids
+
+
+def prompt_text(message):
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return HIDDEN.sub("", content or "").strip()
+
+
+def tool_line(name, args):
+    args = args if isinstance(args, dict) else {}
+    file = args.get("file_path") or args.get("notebook_path")
+    what = args.get("description") or (os.path.basename(str(file)) if file else None) or args.get("pattern") \
+        or args.get("query") or args.get("url") or ""
+    name = name.split("__")[-1].replace("_", " ") if name.startswith("mcp__") else name
+    return f"{name}: {' '.join(str(what).split())[:100]}" if what else name
+
+
+def items_from(entry):
+    """What one saved or streamed message adds to the chat, as (kind, text)."""
+    message = entry.get("message") or {}
+    if entry.get("isSidechain") or entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("parent_tool_use_id"):
+        return []
+    if entry.get("type") == "user":
+        text = prompt_text(message)
+        return [("you", text)] if text and not text.startswith("[Request interrupted") else []
+    if entry.get("type") != "assistant" or not isinstance(message.get("content"), list):
+        return []
+    out = []
+    for block in message["content"]:
+        if block.get("type") == "text" and (block.get("text") or "").strip():
+            out.append(("claude", block["text"].strip()))
+        elif block.get("type") == "tool_use" and not block.get("name", "").startswith("mcp__ccd_"):
+            out.append(("tool", tool_line(block.get("name", ""), block.get("input"))))
+    return out
+
+
+def load_items(path, limit=8_000_000):
+    items = []
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        f.seek(max(0, size - limit))
+        if size > limit:
+            f.readline()
+        for line in f:
+            if b'"type":"user"' in line or b'"type":"assistant"' in line:
+                try:
+                    items += items_from(json.loads(line))
+                except (ValueError, AttributeError, TypeError):
+                    pass
+    return items[-250:], size
+
+
+class Conversation:
+    def __init__(self, cwd, sid=None, path=None, title=None, when=0):
+        self.cwd, self.sid, self.path, self.title, self.when = cwd, sid, path, title, when
+        self.items, self.size = [], -1
+        self.partial = ""
+        self.turn = None
+        self.asks = []
+        self.unread = 0  # when a reply arrived that hasn't been looked at
+        self.draft = ""
+        self.filed = None  # the project you put it in, if not the folder it works in
+        self.note = None  # shown while it is still empty
+
+    @property
+    def project(self):
+        """(sorting key, name shown)"""
+        if self.filed:
+            return self.filed.lower(), NO_PROJECT if self.filed == "~" else os.path.basename(self.filed) or self.filed
+        cwd = self.cwd or ""
+        low = cwd.lower().replace("/", "\\")
+        if not cwd or "\\scratch-workspaces\\" in low or low == str(HERE / "chats").lower():
+            return "~", NO_PROJECT
+        for mark in ("\\.claude\\worktrees\\", "\\.claude-worktrees\\"):
+            if mark in low:
+                cwd = cwd[: low.index(mark)]
+        cwd = cwd.rstrip("\\/")
+        return cwd.lower(), os.path.basename(cwd) or cwd
+
+
+def read_info(path):
+    """A conversation's folder and title, from the start and end of its file."""
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        f.seek(0)
+        head = f.read(200_000)
+        f.seek(max(0, size - 200_000))
+        tail = f.read() if size > 200_000 else b""
+    cwd = first_cwd = custom = auto = first = None
+    for line in (head + b"\n" + tail).split(b"\n"):
+        if not (b'"cwd"' in line or b"-title" in line):
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") == "custom-title":
+            custom = e.get("customTitle") or custom
+        elif e.get("type") == "ai-title":
+            auto = e.get("aiTitle") or auto
+        if e.get("cwd"):
+            first_cwd = first_cwd or e["cwd"]
+            # Claude Code finds a conversation by the folder its file is filed under.
+            if not cwd and re.sub(r"[^A-Za-z0-9]", "-", e["cwd"]) == path.parent.name:
+                cwd = e["cwd"]
+        if not first and e.get("type") == "user" and not e.get("isMeta") and not e.get("isSidechain"):
+            first = prompt_text(e.get("message") or {})
+    if custom == "Untitled session":
+        custom = None
+    title = custom or auto or first
+    return cwd or first_cwd, " ".join(title.split())[:80] if title else None
+
+
+# ---------------------------------------------------------------- talking to Claude Code
+
+class Turn:
+    """One message and everything Claude does to answer it."""
+
+    def __init__(self, exe, conversation, text, mode, fork, events):
+        self.conversation, self.events = conversation, events
+        self.stopped = False
+        args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", mode]
+        if conversation.sid:
+            args += ["--resume", conversation.sid]
+            if fork:
+                args += ["--fork-session", "--name", conversation.title]
+        self.lock = threading.Lock()
+        self.process = subprocess.Popen(
+            args, cwd=conversation.cwd, env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        self.errors = []
+        threading.Thread(target=self.read_errors, daemon=True).start()
+        threading.Thread(target=self.read, daemon=True).start()
+        self.send({"type": "user", "message": {"role": "user", "content": text}})
+
+    def send(self, data):
+        with self.lock:
+            try:
+                self.process.stdin.write(json.dumps(data) + "\n")
+                self.process.stdin.flush()
+            except (OSError, ValueError):
+                pass  # it has already ended; read() reports that
+
+    def read_errors(self):
+        for line in self.process.stderr:
+            self.errors = (self.errors + [line.strip()])[-5:]
+
+    def read(self):
+        finished = False
+        for line in self.process.stdout:
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            self.events.put((self, data))
+            if data.get("type") == "result":
+                finished = True
+                with self.lock:
+                    try:
+                        self.process.stdin.close()
+                    except OSError:
+                        pass
+        self.process.wait()
+        error = None if finished or self.stopped else " ".join(self.errors) or "Claude Code closed unexpectedly."
+        self.events.put((self, {"type": "ended", "error": error}))
+
+    def answer(self, request_id, response):
+        self.send({"type": "control_response",
+                   "response": {"subtype": "success", "request_id": request_id, "response": response}})
+
+    def stop(self):
+        self.stopped = True
+        self.send({"type": "control_request", "request_id": "clippy-stop", "request": {"subtype": "interrupt"}})
+        threading.Timer(6, self.kill).start()
+
+    def kill(self):
+        if self.process.poll() is None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.process.pid)],
+                           capture_output=True, creationflags=NO_WINDOW)
+
+
+# ---------------------------------------------------------------- the window
+
+class Chat:
+    def __init__(self, root, projects, config, save, exe=None):
+        self.root, self.projects, self.config, self.save = root, Path(projects), config, save
+        self.exe = exe or find_claude()
+        self.signed_in = None
+        self.events = queue.Queue()
+        self.conversations = []
+        self.known = {}  # path -> (size, conversation)
+        self.current = None
+        self.win = None
+        self.wanted = None  # a conversation to show once it has been found
+        self.scanning = False
+        self.pump()
+
+    # what Clippy should act out
+    def status(self):
+        """(key, state, text, title) when the chat has something for Clippy, else None."""
+        for c in self.conversations:
+            if c.asks and not self.looking_at(c):
+                request = c.asks[0][1]
+                asks = request.get("tool_name") == "AskUserQuestion"
+                return (id(c), c.asks[0][0]), "ask", ("Claude has a question for you. Click me!" if asks else
+                                                      "Claude needs your OK. Click me!"), c.title
+        for c in self.conversations:
+            if c.unread and time.time() - c.unread < 25:
+                reply = next((t for k, t in reversed(c.items) if k in ("claude", "error")), "")
+                reply = " ".join(re.sub(r"[*`#]", "", reply).split())
+                return (id(c), c.unread), "mail", reply if len(reply) < 140 else reply[:139] + "…", c.title
+        for c in self.conversations:
+            if c.turn and c.partial:
+                return (id(c), "type"), "type", "Claude is writing back…", c.title
+        return None
+
+    def waiting(self):
+        """(session id, when, title, is it an approval) for each conversation here that is stopped on you."""
+        return [(c.sid or str(id(c)), time.time(), c.title or "Claude", c.asks[0][1].get("tool_name") != "AskUserQuestion")
+                for c in self.conversations if c.asks]
+
+    def viewed(self):
+        """The session id of the conversation in front of you here, if any."""
+        return self.current.sid if self.current and self.looking_at(self.current) else None
+
+    def open_session(self, sid):
+        self.open()
+        self.wanted = sid
+        self.show_wanted()
+
+    def show_wanted(self):
+        found = next((c for c in self.conversations if self.wanted and c.sid == self.wanted), None)
+        if found:
+            self.wanted = None
+            self.select(found)
+
+    def is_open(self):
+        return self.win is not None and self.win.state() != "withdrawn"
+
+    def looking_at(self, conversation):
+        return self.is_open() and self.current is conversation and self.win.focus_displayof() is not None
+
+    # building
+    def open(self):
+        if self.win is None:
+            self.build()
+            self.check_sign_in()
+            self.refresh_forever()
+        waiting = next((c for c in self.conversations if c.asks), None) \
+            or max((c for c in self.conversations if c.unread), key=lambda c: c.unread, default=None)
+        self.win.deiconify()
+        self.win.lift()
+        self.win.focus_force()
+        self.entry.focus_set()
+        if waiting:
+            self.select(waiting)
+
+    @property
+    def dark(self):
+        return bool(self.config.get("dark"))
+
+    def restyle(self):
+        """Dark mode was switched: draw the window again in its new colours."""
+        if self.win is None:
+            return
+        shown, c = self.is_open(), self.current
+        if c:
+            c.draft = self.entry.get("1.0", "end-1c")
+        self.config["chat"] = self.win.geometry()
+        self.win.destroy()
+        self.current, self.rows, self.asked, self.shown = None, None, None, None
+        self.build()
+        if self.signed_in:
+            self.banner.pack_forget()
+        else:
+            self.check_sign_in()
+        self.fill_tree()
+        if c:
+            self.select(c)
+        if not shown:
+            self.win.withdraw()
+
+    def switch_dark(self):
+        self.config["dark"] = not self.dark
+        self.save()
+        self.restyle()
+
+    def build(self):
+        self.win = win = tk.Toplevel(self.root, bg=BEIGE)
+        win.title("Clippy")
+        size, x, y = re.fullmatch(r"(\d+x\d+)\+(-?\d+)\+(-?\d+)", self.config.get("chat") or "900x620+200+120").groups()
+        left, top, wide, high = (ctypes.windll.user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+        on_screen = left - 100 < int(x) < left + wide - 200 and top - 20 < int(y) < top + high - 100
+        win.geometry(f"{size}+{x}+{y}" if on_screen else size)
+        win.minsize(620, 400)
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.bind("<Escape>", lambda e: self.close())
+        win.bind("<FocusIn>", lambda e: self.seen())
+        k = win.winfo_fpixels("1i") / 96
+        style = ttk.Style(win)
+        # Windows' own look ignores colours, so the list and scrollbars borrow plain parts from another theme.
+        for part in ("Treeview.field", "Vertical.Scrollbar.trough", "Vertical.Scrollbar.thumb"):
+            if "Clippy." + part not in style.element_names():
+                style.element_create("Clippy." + part, "from", "clam")
+        tree, bar = ("Dark.Clippy.Treeview", "Dark.Clippy.Vertical.TScrollbar") if self.dark else ("Clippy.Treeview", "Vertical.TScrollbar")
+        bar_style = bar
+        style.configure(tree, font=("Tahoma", 9), rowheight=round(22 * k))
+        if self.dark:
+            style.layout(tree, [("Clippy.Treeview.field", {"sticky": "nswe", "children": [("Treeview.treearea", {"sticky": "nswe"})]})])
+            style.configure(tree, background=PAGE, fieldbackground=PAGE, foreground=INK, bordercolor="#44464d",
+                            lightcolor=PAGE, darkcolor=PAGE)
+            style.map(tree, background=[("selected", "#2f5fae")], foreground=[("selected", "white")])
+            style.layout(bar, [("Clippy.Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+                ("Clippy.Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+            style.configure(bar, background="#55575f", troughcolor="#26272b", bordercolor="#26272b", lightcolor="#55575f",
+                            darkcolor="#55575f", gripcount=0, arrowsize=round(13 * k))
+            style.map(bar, background=[("active", "#6d7079")])
+
+        header = tk.Frame(win, bg=BLUE)
+        header.pack(fill="x")
+        self.heading = tk.Label(header, bg=BLUE, fg="white", font=("Tahoma", 11, "bold"), anchor="w", padx=10, pady=6)
+        look = tk.Button(header, text="Light" if self.dark else "Dark", font=("Tahoma", 9), command=self.switch_dark)
+        look.pack(side="right", padx=(0, 6), pady=4)
+        for text, command in (("Upload to GitHub…", lambda x, y: self.upload_project(self.current.project[0])), ("Fresh start…", self.fresh_menu), ("Move to project…", self.move_menu)):
+            button = tk.Button(header, text=text, font=("Tahoma", 9))
+            button.configure(command=lambda b=button, c=command: c(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height()))
+            button.pack(side="right", padx=(0, 6), pady=4)
+        self.heading.pack(side="left", fill="x", expand=True)
+
+        self.banner = tk.Frame(win, bg=CREAM, highlightbackground="#c8b560", highlightthickness=1)
+        self.banner_text = tk.Label(self.banner, bg=CREAM, font=("Tahoma", 9), justify="left", anchor="w", wraplength=round(560 * k))
+        self.banner_text.pack(side="left", padx=10, pady=8, fill="x", expand=True)
+        self.banner_button = tk.Button(self.banner, text="Sign in", font=("Tahoma", 9), command=self.sign_in)
+        self.banner_button.pack(side="right", padx=10)
+
+        self.panes = panes = tk.PanedWindow(win, orient="horizontal", bg=BEIGE, sashwidth=6, bd=0)
+        panes.pack(fill="both", expand=True, padx=6, pady=6)
+        left = tk.Frame(panes, bg=BEIGE)
+        bar = tk.Frame(left, bg=BEIGE)
+        bar.pack(fill="x", pady=(0, 5))
+        tk.Button(bar, text="New chat", font=("Tahoma", 9), command=self.new_chat).pack(side="left")
+        tk.Button(bar, text="New project…", font=("Tahoma", 9), command=self.new_project).pack(side="left", padx=5)
+        holder = tk.Frame(left)
+        holder.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(holder, show="tree", selectmode="browse", style=tree)
+        scroll = ttk.Scrollbar(holder, style=bar_style, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.tag_configure("project", font=("Tahoma", 9, "bold"))
+        self.tree.tag_configure("unread", font=("Tahoma", 9, "bold"), foreground="#8db8ff" if self.dark else BLUE)
+        self.tree.tag_configure("newest", background="#26406e" if self.dark else "#cfe0ff")
+        self.tree.tag_configure("older", foreground="#7d7f86" if self.dark else "#8f8f86")
+        self.tree.bind("<<TreeviewSelect>>", self.picked)
+        self.tree.bind("<Button-3>", self.tree_menu)
+        self.tree.bind("<ButtonPress-1>", lambda e: setattr(self, "carrying", self.tree.identify_row(e.y)))
+        self.tree.bind("<B1-Motion>", self.carry)
+        self.tree.bind("<ButtonRelease-1>", self.drop)
+        panes.add(left, width=round(260 * k), minsize=round(170 * k))
+
+        right = tk.Frame(panes, bg=BEIGE)
+        foot = tk.Frame(right, bg=BEIGE)
+        foot.pack(side="bottom", fill="x")
+        self.state_label = tk.Label(foot, bg=BEIGE, fg="#55553f", font=("Tahoma", 8), anchor="w")
+        self.state_label.pack(side="left", fill="x", expand=True)
+        self.mode = tk.StringVar(value=self.config.get("mode") if self.config.get("mode") in MODES else "Ask me first")
+        box = tk.OptionMenu(foot, self.mode, *MODES, command=lambda _: (self.config.update(mode=self.mode.get()), self.save()))
+        box.configure(font=("Tahoma", 8), width=13, bg=BEIGE, highlightthickness=0, pady=1)
+        box.pack(side="right")
+        tk.Label(foot, text="Permissions:", bg=BEIGE, font=("Tahoma", 8)).pack(side="right", padx=4)
+        write = tk.Frame(right, bg=BEIGE)
+        write.pack(side="bottom", fill="x", pady=5)
+        self.button = tk.Button(write, text="Send", width=8, font=("Tahoma", 9, "bold"), command=self.send)
+        self.button.pack(side="right", fill="y", padx=(5, 0))
+        self.entry = tk.Text(write, height=3, font=("Tahoma", 10), wrap="word", relief="solid", bd=1, padx=6, pady=5, undo=True)
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.entry.bind("<Return>", self.enter)
+        self.ask_frame = tk.Frame(right, bg=CREAM, highlightbackground="#c8b560", highlightthickness=1)
+        self.body = body = tk.Frame(right)
+        body.pack(side="top", fill="both", expand=True)
+        self.text = text = tk.Text(body, font=("Tahoma", 10), wrap="word", state="disabled", relief="solid", bd=1,
+                                   padx=12, pady=8, spacing3=3, cursor="arrow")
+        scroll = ttk.Scrollbar(body, style=bar_style, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.tag_configure("who_you", font=("Tahoma", 9, "bold"), foreground="#8db8ff" if self.dark else BLUE, spacing1=12)
+        text.tag_configure("who_claude", font=("Tahoma", 9, "bold"), foreground="#ec9270" if self.dark else "#c15f3c", spacing1=12)
+        text.tag_configure("tool", font=("Tahoma", 8), foreground="#85857a", lmargin1=8, lmargin2=16)
+        text.tag_configure("error", foreground="#ff8a8a" if self.dark else "#b00020")
+        text.tag_configure("bold", font=("Tahoma", 10, "bold"))
+        text.tag_configure("title", font=("Tahoma", 11, "bold"), spacing1=6)
+        text.tag_configure("code", font=("Consolas", 10), background="#2c2e34" if self.dark else "#f1f1ec")
+        text.tag_configure("hint", foreground="#85857a", justify="center", spacing1=40)
+        panes.add(right, minsize=round(330 * k))
+        if self.dark:
+            darken(win)
+        self.new_chat()
+
+    def close(self):
+        self.config["chat"] = self.win.geometry()
+        self.save()
+        self.win.withdraw()
+
+    # signing in
+    def run_quietly(self, work, then):
+        """Do `work` off the window's thread, then hand its result to `then` on it."""
+        def go():
+            try:
+                result = work()
+            except Exception as error:  # reported to `then`, never lost in a thread
+                result = error
+            self.events.put((None, lambda: then(result)))
+        threading.Thread(target=go, daemon=True).start()
+
+    def check_sign_in(self, waiting=0):
+        if not self.exe:
+            return self.show_banner("I can't find Claude Code on this PC. Open the Claude app's Code tab once, then restart me.", False)
+
+        def check():
+            done = subprocess.run([self.exe, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", env=clean_env(), timeout=40, creationflags=NO_WINDOW)
+            return bool(json.loads(done.stdout).get("loggedIn"))
+
+        def then(result):
+            self.signed_in = result is True
+            if self.signed_in:
+                self.banner.pack_forget()
+            elif waiting:
+                self.root.after(3000, lambda: self.check_sign_in(waiting - 1))
+            else:
+                self.show_banner("To send messages, I need you to sign in to Claude once. It uses your normal Claude plan. "
+                                 "You can read your conversations without it.", True)
+            self.show_state()
+        self.run_quietly(check, then)
+
+    def show_banner(self, text, button):
+        self.banner_text.configure(text=text)
+        if button:
+            self.banner_button.pack(side="right", padx=10)
+        else:
+            self.banner_button.pack_forget()
+        self.banner.pack(fill="x", before=self.panes, padx=6, pady=(6, 0))
+
+    def sign_in(self):
+        subprocess.Popen([self.exe, "auth", "login"], env=clean_env(), creationflags=NEW_CONSOLE)
+        self.show_banner("Finish signing in, in your browser and the window that opened. I'll notice when it's done.", True)
+        self.check_sign_in(waiting=100)
+
+    # the list
+    def refresh_forever(self):
+        if self.is_open() and not self.scanning:
+            self.scanning = True
+            self.run_quietly(self.scan, self.scanned)
+        self.root.after(3000, self.refresh_forever)
+
+    def scan(self):
+        found = {}
+        for path in self.projects.glob("*/*.jsonl"):
+            try:
+                stat = path.stat()
+                old = self.known.get(path)
+                info = old[1] if old and (old[0] == stat.st_size or old[1][1] and stat.st_size > 200_000
+                                          and time.time() - stat.st_mtime < 20) else read_info(path)
+                found[path] = (stat.st_size, info, stat.st_mtime)
+            except OSError:
+                pass
+        return found
+
+    def scanned(self, found):
+        self.scanning = False
+        if isinstance(found, Exception):
+            return
+        self.known = {path: (size, info) for path, (size, info, _) in found.items()}
+        by_id = {c.sid: c for c in self.conversations if c.sid}
+        kept = [c for c in self.conversations if c.turn or not c.path or c.path in found]
+        for path, (size, (cwd, title), when) in found.items():
+            c = by_id.get(path.stem)
+            if c:
+                c.path, c.when, c.title, c.cwd = path, when, title or c.title, c.cwd or cwd
+            elif title and cwd:
+                kept.append(Conversation(cwd, path.stem, path, title, when))
+        self.conversations = kept
+        self.fill_tree()
+        self.show_wanted()
+        c = self.current
+        if c and c.path in found and not c.turn and found[c.path][0] != c.size:
+            self.load(c)
+
+    def fill_tree(self):
+        filed, changed = self.config.setdefault("filed", {}), False
+        groups, names, made, self.folders = {}, {}, {}, {}
+        for p in self.config.setdefault("projects", []):
+            key = p["folder"].lower()
+            groups[key], names[key], made[key], self.folders[key] = [], p["name"], p.get("made", 0), p["folder"]
+        for c in self.conversations:
+            if c.sid in filed:
+                c.filed = filed[c.sid]
+            elif c.sid and c.filed:  # it had no id yet when it was put there
+                filed[c.sid], changed = c.filed, True
+            key, name = c.project
+            groups.setdefault(key, []).append(c)
+            names.setdefault(key, name)
+            if key != "~" and (c.cwd or "").lower().rstrip("\\/") == key:
+                self.folders.setdefault(key, c.cwd)
+        self.names = names
+        if changed:
+            self.save()
+        order = sorted((((key, names[key]), members) for key, members in groups.items()),
+                       key=lambda g: -max([c.when for c in g[1]] + [made.get(g[0][0], 0)]))
+        rows, self.nodes = [], {}
+        for (key, name), members in order:
+            members = sorted(members, key=lambda c: -c.when)
+            real, tucked = key != "~", key in self.config.get("tucked", [])
+            seen = [c for i, c in enumerate(members) if not (real and tucked and i) or c.asks or c.turn or c.unread or c is self.current]
+            count = f"{len(seen)} of {len(members)}" if len(seen) < len(members) else len(members)
+            rows.append(("", "p:" + key, f"{name}  ({count})", ("project",)))
+            self.nodes["p:" + key] = members
+            for c in seen:
+                node = "c:" + str(c.sid or id(c))
+                mark = "❗ " if c.asks else "✎ " if c.turn else "✉ " if c.unread else ""
+                day = datetime.fromtimestamp(c.when)
+                when = f"{day:%H:%M}" if day.date() == datetime.now().date() else f"{day.day} {day:%b}"
+                rows.append(("p:" + key, node, f"{mark}{c.title or 'New chat'}  · {when}", ("unread",) if c.unread else () if not real or len(members) < 2 else ("newest",) if c is members[0] else ("older",)))
+                self.nodes[node] = c
+        if rows == getattr(self, "rows", None):
+            return self.mark_current()
+        first = not getattr(self, "rows", None)
+        self.rows = rows
+        wanted = {r[1] for r in rows}
+        stale = [n for p in self.tree.get_children() for n in (*self.tree.get_children(p), p) if n not in wanted]
+        if stale:
+            self.tree.delete(*stale)
+        place = {}
+        for parent, node, label, tags in rows:
+            place[parent] = place.get(parent, -1) + 1
+            if self.tree.exists(node):
+                self.tree.item(node, text=label, tags=tags)
+                self.tree.move(node, parent, place[parent])
+            else:
+                self.tree.insert(parent, place[parent], node, text=label, tags=tags, open=first and place[""] < 3)
+        self.mark_current()
+
+    def mark_current(self):
+        c = self.current
+        node = c and "c:" + str(c.sid or id(c))
+        if node and self.tree.exists(node):
+            if self.tree.selection() != (node,):
+                self.tree.selection_set(node)
+        elif c and self.tree.selection() and self.tree.selection()[0].startswith("c:"):
+            self.tree.selection_remove(*self.tree.selection())
+
+    def picked(self, _):
+        node = (self.tree.selection() or ("",))[0]
+        target = self.nodes.get(node)
+        if isinstance(target, Conversation) and target is not self.current:
+            self.select(target)
+
+    # one conversation
+    def new_chat(self):
+        """In the project that is selected, or the one of the conversation on show."""
+        node = (self.tree.selection() or ("",))[0]
+        key = node[2:] if node.startswith("p:") else self.current.project[0] if self.current else "~"
+        self.select(Conversation(self.folder_of(key)))
+
+    def folder_of(self, key):
+        """Where new chats in this project work."""
+        folder = getattr(self, "folders", {}).get(key, key)
+        if key == "~" or not os.path.isdir(folder):
+            folder = str(HERE / "chats")
+            os.makedirs(folder, exist_ok=True)
+        return folder
+
+    # projects
+    def new_project(self, moving=None):
+        """Ask for a name and a folder; `moving` is a conversation to put in it."""
+        base = self.config.get("projects_in") or next((p for p in (HERE.anchor + "Dev",) if os.path.isdir(p)), str(HERE / "projects"))
+        box = tk.Toplevel(self.win, bg=BEIGE, padx=14, pady=12)
+        box.title("New project")
+        box.transient(self.win)
+        box.resizable(False, False)
+        name, folder, own = tk.StringVar(), tk.StringVar(value=base), []
+
+        def follow(*_):
+            if not own:
+                clean = " ".join(re.sub(r'[<>:"/\\|?*]+', " ", name.get()).split()).strip(" .")
+                folder.set(os.path.join(base, clean) if clean else base)
+
+        def browse():
+            chosen = filedialog.askdirectory(parent=box, title="Which folder is this project in?")
+            if chosen:
+                own.append(True)
+                folder.set(os.path.normpath(chosen))
+                if not name.get().strip():
+                    name.set(os.path.basename(folder.get()))
+
+        def create(_=None):
+            if not name.get().strip():
+                return entry.focus_set()
+            if self.add_project(name.get(), folder.get(), moving, box):
+                box.destroy()
+
+        name.trace_add("write", follow)
+        font = ("Tahoma", 9)
+        tk.Label(box, text="Name", bg=BEIGE, font=font).grid(row=0, column=0, sticky="w")
+        entry = tk.Entry(box, textvariable=name, width=46, font=font)
+        entry.grid(row=0, column=1, columnspan=2, sticky="we", padx=(8, 0), pady=4)
+        tk.Label(box, text="Folder", bg=BEIGE, font=font).grid(row=1, column=0, sticky="w")
+        tk.Entry(box, textvariable=folder, width=36, font=font, state="readonly").grid(row=1, column=1, sticky="we", padx=8, pady=4)
+        tk.Button(box, text="Choose…", font=font, command=browse).grid(row=1, column=2)
+        tk.Label(box, text="Pick a folder you already have, or leave it and I'll make a new one.", bg=BEIGE, fg="#55553f",
+                 font=("Tahoma", 8)).grid(row=2, column=1, columnspan=2, sticky="w", padx=8)
+        row = tk.Frame(box, bg=BEIGE)
+        row.grid(row=3, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        tk.Button(row, text="Create", width=9, font=("Tahoma", 9, "bold"), command=create).pack(side="left", padx=5)
+        tk.Button(row, text="Cancel", width=9, font=font, command=box.destroy).pack(side="left")
+        entry.bind("<Return>", create)
+        box.bind("<Escape>", lambda e: (box.destroy(), "break")[1])
+        if self.dark:
+            darken(box)
+        box.geometry(f"+{self.win.winfo_rootx() + 80}+{self.win.winfo_rooty() + 80}")
+        entry.focus_set()
+        return box
+
+    def add_project(self, name, folder, moving=None, parent=None):
+        folder = os.path.normpath(folder)
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError as error:
+            messagebox.showerror("Clippy", f"I couldn't make that folder: {error}", parent=parent or self.win)
+            return False
+        projects = self.config.setdefault("projects", [])
+        projects[:] = [p for p in projects if p["folder"].lower() != folder.lower()]
+        projects.append({"name": " ".join(name.split()), "folder": folder, "made": time.time()})
+        self.save()
+        if moving:
+            self.file_under(moving, folder)
+        else:
+            self.fill_tree()
+            self.select(Conversation(folder))
+        return True
+
+    def file_under(self, c, key):
+        """List a conversation under a project. Only Clippy's list changes; its files stay where they are."""
+        filed = self.config.setdefault("filed", {})
+        filed.pop(c.sid, None)
+        c.filed = None
+        if c.project[0] != key.lower():
+            c.filed = self.folders.get(key.lower(), key)
+            if c.sid:
+                filed[c.sid] = c.filed
+        elif not c.path and not c.turn and key != "~":
+            c.cwd = self.folder_of(key.lower())
+        self.save()
+        self.fill_tree()
+        if c is self.current:
+            self.show()
+
+    def rename_project(self, key):
+        name = simpledialog.askstring("Clippy", "New name for this project:", initialvalue=self.names.get(key), parent=self.win)
+        if name and name.strip():
+            projects = self.config["projects"]
+            known = next((p for p in projects if p["folder"].lower() == key), None)
+            if not known:
+                known = {"folder": self.folders.get(key, key)}
+                projects.append(known)
+            known["name"] = " ".join(name.split())
+            self.save()
+            self.fill_tree()
+            self.show()
+
+    def forget_project(self, key):
+        """Take it off the list. The folder and the conversations are left alone."""
+        self.config["projects"] = [p for p in self.config["projects"] if p["folder"].lower() != key]
+        gone = [sid for sid, folder in self.config["filed"].items() if folder.lower() == key]
+        for sid in gone:
+            del self.config["filed"][sid]
+        for c in self.conversations:
+            if c.filed and c.filed.lower() == key:
+                c.filed = None
+        self.save()
+        self.fill_tree()
+        self.show()
+
+    def project_choices(self, menu, c):
+        here = c.project[0]
+        for key, name in sorted(self.names.items(), key=lambda n: (n[0] == "~", n[1].lower())):
+            if key != here:
+                menu.add_command(label=name, command=lambda key=key: self.file_under(c, key))
+        if "~" not in self.names and here != "~":
+            menu.add_command(label=NO_PROJECT, command=lambda: self.file_under(c, "~"))
+        menu.add_separator()
+        menu.add_command(label="New project…", command=lambda: self.new_project(c))
+
+    def move_menu(self, x, y):
+        if not hasattr(self, "names"):
+            return
+        menu = tk.Menu(self.win, tearoff=False)
+        self.project_choices(menu, self.current)
+        menu.tk_popup(x, y)
+
+    def tree_menu(self, e):
+        node = self.tree.identify_row(e.y)
+        target = getattr(self, "nodes", {}).get(node)
+        menu = tk.Menu(self.win, tearoff=False)
+        if isinstance(target, Conversation):
+            self.select(target)
+            move = tk.Menu(menu, tearoff=False)
+            self.project_choices(move, target)
+            menu.add_cascade(label="Move to project", menu=move)
+            self.fresh_choices(menu, target)
+        elif node:
+            key = node[2:]
+            if key != "~" and any(c.path for c in target):
+                menu.add_command(label="New chat here, from the project's notes", command=lambda: self.start_from_project(key))
+                menu.add_command(label="New empty chat here", command=lambda: self.select(Conversation(self.folder_of(key))))
+            else:
+                menu.add_command(label="New chat here", command=lambda: self.select(Conversation(self.folder_of(key))))
+            if key != "~":
+                if len(target) > 1:
+                    hidden = key in self.config.get("tucked", [])
+                    menu.add_command(label="Show older chats" if hidden else "Hide older chats", command=lambda: self.tuck(key))
+                menu.add_command(label="Upload to GitHub…", command=lambda: self.upload_project(key))
+                menu.add_separator()
+                menu.add_command(label="Rename…", command=lambda: self.rename_project(key))
+                if os.path.isdir(self.folders.get(key, key)):
+                    menu.add_command(label="Open its folder", command=lambda: os.startfile(self.folders.get(key, key)))
+                if any(p["folder"].lower() == key for p in self.config["projects"]):
+                    menu.add_command(label="Take off the list (deletes nothing)", command=lambda: self.forget_project(key))
+        else:
+            menu.add_command(label="New project…", command=self.new_project)
+        menu.tk_popup(e.x_root, e.y_root)
+
+    def carry(self, _):
+        if isinstance(getattr(self, "nodes", {}).get(getattr(self, "carrying", None)), Conversation):
+            self.tree.configure(cursor="hand2")
+
+    def drop(self, e):
+        """Dragging a conversation onto a project files it there."""
+        self.tree.configure(cursor="")
+        c, node = getattr(self, "nodes", {}).get(getattr(self, "carrying", None)), self.tree.identify_row(e.y)
+        self.carrying = None
+        if isinstance(c, Conversation) and node:
+            project = node if node.startswith("p:") else self.tree.parent(node)
+            if project != "p:" + c.project[0]:
+                self.file_under(c, project[2:])
+
+    def tuck(self, key):
+        """Hide all but the newest conversation of a project, or show them again."""
+        tucked = self.config.setdefault("tucked", [])
+        if key in tucked:
+            tucked.remove(key)
+        else:
+            tucked.append(key)
+        self.save()
+        self.fill_tree()
+
+    def start_from_project(self, key):
+        """A new conversation that begins with notes from the project's latest ones. Free until you send."""
+        folder, name = self.folder_of(key), self.names.get(key) or os.path.basename(key)
+        chats = [(c.path, c.title or "Chat", c.cwd) for c in sorted(self.nodes["p:" + key], key=lambda c: -c.when) if c.path]
+
+        def then(result):
+            if isinstance(result, Exception):
+                messagebox.showerror("Clippy", f"I couldn't make the notes: {result}", parent=self.win)
+                return
+            file, before, after = result
+            new = Conversation(folder, title=f"{name}: new chat", when=time.time())
+            new.filed = self.folders.get(key, key) if new.project[0] != key else None
+            new.draft = f'Read "{file.relative_to(folder)}" first: it holds notes from this project\'s earlier conversations. Then: '
+            new.note = (f"A new chat for {name}, starting from its latest conversations.\n"
+                        + (f"The last one carries about {round(before / 1000)}k tokens; these notes are about {max(1, round(after / 1000))}k.\n" if before else "")
+                        + "Finish the message below with what you want.")
+            self.conversations.append(new)
+            self.fill_tree()
+            self.select(new)
+        self.run_quietly(lambda: notes.make_project(name, folder, chats), then)
+
+    # sharing
+    def upload_project(self, key):
+        """Have Claude put a project on GitHub, in a conversation of its own."""
+        folder = getattr(self, "folders", {}).get(key, key)
+        if key == "~" or not os.path.isdir(folder):
+            messagebox.showinfo("Clippy", "Pick a project with a folder first. This chat isn't in one.", parent=self.win)
+            return None
+        shown = getattr(self, "names", {}).get(key) or os.path.basename(folder)
+        box = tk.Toplevel(self.win, bg=BEIGE, padx=14, pady=12)
+        box.title("Upload to GitHub")
+        box.transient(self.win)
+        box.resizable(False, False)
+        font = ("Tahoma", 9)
+        name = tk.StringVar(box, re.sub(r"[^A-Za-z0-9._-]+", "-", shown).strip("-.") or "project")
+        seen = tk.StringVar(box, "private")
+        tk.Label(box, text=f"Claude will get {folder} ready and put it on GitHub.\nIt shows you what will go up and asks before uploading.",
+                 bg=BEIGE, font=font, justify="left").pack(anchor="w", pady=(0, 8))
+        line = tk.Frame(box, bg=BEIGE)
+        line.pack(fill="x")
+        tk.Label(line, text="Name on GitHub", bg=BEIGE, font=font).pack(side="left")
+        entry = tk.Entry(line, textvariable=name, font=font, width=34)
+        entry.pack(side="left", padx=8)
+        for value, words in (("private", "Private: only you can see it"), ("public", "Public: anyone can see it and use it")):
+            tk.Radiobutton(box, text=words, value=value, variable=seen, bg=BEIGE, activebackground=BEIGE, font=font).pack(anchor="w")
+
+        def begin(in_app):
+            repo = re.sub(r"[^A-Za-z0-9._-]+", "-", name.get()).strip("-.")
+            if not repo:
+                return entry.focus_set()
+            public = seen.get() == "public"
+            words = UPLOAD.format(seen=seen.get(), name=repo, who="other people can install and use it" if public else "I have a copy there")
+            box.destroy()
+            if in_app:
+                os.startfile("claude://code/new?" + urlencode({"q": words, "folder": folder}))
+                return None
+            new = Conversation(folder, title=f"Upload {shown} to GitHub", when=time.time())
+            new.filed = folder if new.project[0] != key else None
+            new.draft = words
+            self.select(new)
+            return self.send()
+
+        row = tk.Frame(box, bg=BEIGE)
+        row.pack(anchor="e", pady=(12, 0))
+        tk.Button(row, text="Start", width=9, font=("Tahoma", 9, "bold"), command=lambda: begin(False),
+                  state="normal" if self.signed_in else "disabled").pack(side="left")
+        tk.Button(row, text="Start in the Claude app", font=font, command=lambda: begin(True)).pack(side="left", padx=5)
+        tk.Button(row, text="Cancel", width=9, font=font, command=box.destroy).pack(side="left")
+        box.bind("<Escape>", lambda e: (box.destroy(), "break")[1])
+        if self.dark:
+            darken(box)
+        box.geometry(f"+{self.win.winfo_rootx() + 80}+{self.win.winfo_rooty() + 80}")
+        return box
+
+    # starting again with notes
+    def fresh_choices(self, menu, c):
+        state = "normal" if c.path else "disabled"
+        menu.add_command(label="Fresh start here, with notes", state=state, command=lambda: self.fresh_start(c, False))
+        menu.add_command(label="Fresh start in the Claude app, with notes", state=state, command=lambda: self.fresh_start(c, True))
+        menu.add_command(label="Just make the notes", state=state, command=lambda: self.fresh_start(c, None))
+
+    def fresh_menu(self, x, y):
+        menu = tk.Menu(self.win, tearoff=False)
+        self.fresh_choices(menu, self.current)
+        menu.tk_popup(x, y)
+
+    def fresh_start(self, c, in_app):
+        """Sum a conversation up in a README and begin a new, small one from it. Costs nothing until you send."""
+        key = c.project[0]
+        folder = self.folder_of(key)
+        title = (c.title or "Chat").removeprefix("↪ ").removesuffix(" (fresh)")
+
+        def then(result):
+            if isinstance(result, Exception):
+                messagebox.showerror("Clippy", f"I couldn't make the notes: {result}", parent=self.win)
+                return
+            file, before, after = result
+            opening = f'Read "{file.relative_to(folder)}" first: it holds the notes from an earlier conversation. Then: '
+            saved = f"The old conversation carries about {round(before / 1000)}k tokens; these notes are about {max(1, round(after / 1000))}k.\n" if before else ""
+            if in_app:
+                os.startfile("claude://code/new?" + urlencode({"q": opening, "folder": folder}))
+            elif in_app is None:
+                messagebox.showinfo("Clippy", f"The notes are in:\n{file}\n\n{saved}", parent=self.win)
+            else:
+                new = Conversation(folder, title=f"{title} (fresh)", when=time.time())
+                new.filed, new.draft = c.filed, opening
+                new.note = f"A fresh start, with the notes in\n{file}\n\n{saved}Finish the message below with what you want next."
+                self.conversations.append(new)
+                self.fill_tree()
+                self.select(new)
+        self.run_quietly(lambda: notes.make(c.path, title, c.cwd, folder), then)
+
+    def select(self, c):
+        if self.current:
+            self.current.draft = self.entry.get("1.0", "end-1c")
+        self.current = c
+        self.entry.delete("1.0", "end")
+        self.entry.insert("1.0", c.draft)
+        self.seen()
+        self.show()
+        if hasattr(self, "nodes"):
+            self.mark_current()
+        if c.path and not c.turn:
+            self.load(c)
+        self.entry.focus_set()
+
+    def seen(self):
+        if self.current and self.current.unread:
+            self.current.unread = 0
+            self.fill_tree()
+
+    def load(self, c):
+        def then(result):
+            if not isinstance(result, Exception) and not c.turn:
+                errors = [i for i in c.items[-1:] if i[0] == "error"]
+                c.items, c.size = result[0] + errors, result[1]
+                if c is self.current:
+                    self.show()
+        self.run_quietly(lambda: load_items(c.path), then)
+
+    def show(self):
+        c, text = self.current, self.text
+        at_end = text.yview()[1] > 0.98 or getattr(self, "shown", None) is not c
+        self.shown = c
+        self.heading.configure(text=f"{c.title or 'New chat'}   —   {getattr(self, "names", {}).get(c.project[0], c.project[1])}")
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        speaker = None
+        for kind, body in c.items + ([("claude", c.partial)] if c.partial else []):
+            who = "you" if kind == "you" else "claude"
+            if who != speaker:
+                text.insert("end", "You\n" if who == "you" else "Claude\n", "who_" + who)
+                speaker = who
+            if kind == "claude":
+                self.write_markdown(body)
+            else:
+                text.insert("end", body + "\n", kind if kind in ("tool", "error") else ())
+        if not c.items and not c.partial:
+            text.insert("end", "Loading…" if c.path and c.size < 0 else
+                        c.note or f"It looks like you're starting a chat!\nClaude will work in {c.cwd}", "hint")
+        text.configure(state="disabled")
+        if at_end:
+            text.see("end")
+        self.show_ask()
+        self.show_state()
+
+    def write_markdown(self, body):
+        code = False
+        for line in body.split("\n"):
+            if line.lstrip().startswith("```"):
+                code = not code
+                continue
+            if code:
+                self.text.insert("end", line + "\n", "code")
+                continue
+            heading = re.match(r"#{1,6}\s+(.*)", line)
+            if heading:
+                self.text.insert("end", heading[1].replace("**", "") + "\n", "title")
+                continue
+            line = re.sub(r"^(\s*)[-*]\s+", r"\1•  ", line)
+            line = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r"\1", line)
+            for part in re.split(r"(\*\*.+?\*\*|`[^`]+`)", line):
+                if part.startswith("**") and len(part) > 4:
+                    self.text.insert("end", part[2:-2], "bold")
+                elif part.startswith("`") and len(part) > 2:
+                    self.text.insert("end", part[1:-1], "code")
+                else:
+                    self.text.insert("end", part)
+            self.text.insert("end", "\n")
+
+    def show_state(self):
+        c = self.current
+        if not c or self.win is None:
+            return
+        self.button.configure(text="Stop" if c.turn else "Send", command=self.stop if c.turn else self.send,
+                              state="normal" if c.turn or self.signed_in else "disabled")
+        note = ("Waiting for your answer" if c.asks else "Claude is working…" if c.turn else
+                "Checking your sign-in…" if self.signed_in is None and self.exe else
+                "" if not self.signed_in else "Enter sends, Shift+Enter starts a new line")
+        self.state_label.configure(text=note)
+
+    def enter(self, event):
+        if event.state & 1:  # Shift
+            return None
+        if not self.current.turn:
+            self.send()
+        return "break"
+
+    # sending
+    def send(self):
+        c, words = self.current, self.entry.get("1.0", "end-1c").strip()
+        if not words or c.turn or not self.signed_in:
+            return
+        if not os.path.isdir(c.cwd):
+            c.items.append(("error", f"This conversation's folder is gone: {c.cwd}"))
+            return self.show()
+        # The app keeps its own copy of a conversation it has open, so carry on in a copy of ours.
+        fork = bool(c.sid) and c.sid in open_in_app(self.projects.parent)
+        if fork:
+            c = Conversation(c.cwd, c.sid, None, "↪ " + (c.title or "Chat").removeprefix("↪ "), time.time())
+            c.filed = self.current.filed
+            c.items = self.current.items + [("tool", "This one is open in the Claude app, so I'm carrying on in a copy.")]
+            self.current.draft = ""
+            self.current = c
+        if c not in self.conversations:
+            self.conversations.append(c)
+        c.title, c.when = c.title or " ".join(words.split())[:60], time.time()
+        c.items.append(("you", words))
+        try:
+            c.turn = Turn(self.exe, c, words, MODES[self.mode.get()], fork, self.events)
+        except OSError as error:
+            c.items.append(("error", f"I couldn't start Claude Code: {error}"))
+            return self.show()
+        if fork:
+            c.sid = None  # its own id arrives with the first event
+        self.entry.delete("1.0", "end")
+        self.text.yview_moveto(1)
+        self.show()
+        self.fill_tree()
+
+    def stop(self):
+        if self.current.turn:
+            self.current.turn.stop()
+            self.state_label.configure(text="Stopping…")
+
+    def pump(self):
+        changed = set()
+        for _ in range(500):
+            try:
+                turn, data = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if turn is None:
+                data()
+            else:
+                self.handle(turn, data)
+                changed.add(turn.conversation)
+        if changed and self.win is not None:
+            if self.current in changed:
+                self.show()
+            self.fill_tree()
+        self.root.after(120, self.pump)
+
+    def handle(self, turn, data):
+        c, kind = turn.conversation, data.get("type")
+        if kind == "system" and data.get("subtype") == "init":
+            c.sid = data.get("session_id") or c.sid
+        elif kind == "stream_event" and not data.get("parent_tool_use_id"):
+            delta = (data.get("event") or {}).get("delta") or {}
+            if delta.get("type") == "text_delta":
+                c.partial += delta.get("text", "")
+        elif kind == "assistant":
+            new = [] if data.get("error") else items_from(data)
+            if any(k == "claude" for k, _ in new):
+                c.partial = ""
+            c.items += new
+        elif kind == "control_request" and (data.get("request") or {}).get("subtype") == "can_use_tool":
+            c.asks.append((data["request_id"], data["request"], turn))
+        elif kind == "control_cancel_request":
+            c.asks = [a for a in c.asks if a[0] != data.get("request_id")]
+        elif kind == "result":
+            if data.get("is_error") and not turn.stopped:
+                message = str(data.get("result") or " ".join(map(str, data.get("errors") or [])) or "Something went wrong.")
+                if "login" in message.lower():
+                    self.signed_in = False
+                    self.check_sign_in()
+                    message = "I'm not signed in to Claude any more. Sign in above, then send that again."
+                c.items.append(("error", message))
+        elif kind == "ended":
+            if data.get("error"):
+                c.items.append(("error", data["error"]))
+            if turn.stopped:
+                c.items.append(("tool", "Stopped."))
+            c.turn, c.partial, c.asks, c.when = None, "", [], time.time()
+            if not self.looking_at(c) and not turn.stopped:
+                c.unread = time.time()
+
+    # Claude asking for something
+    def show_ask(self):
+        ask = self.current.asks[0] if self.current.asks else None
+        if ask is getattr(self, "asked", None):
+            return
+        self.asked = ask
+        for child in self.ask_frame.winfo_children():
+            child.destroy()
+        if not ask:
+            return self.ask_frame.pack_forget()
+        self.ask_frame.pack(side="bottom", fill="x", pady=(5, 0), before=self.body)
+        _, request, _ = ask
+        name, args = request.get("tool_name", ""), request.get("input") or {}
+        self.fill_ask(name, args)
+        if self.dark:
+            darken(self.ask_frame)
+
+    def fill_ask(self, name, args):
+        if name == "AskUserQuestion" and args.get("questions"):
+            return self.show_questions(args)
+        titles = {"Bash": "Claude wants to run this command:", "PowerShell": "Claude wants to run this command:",
+                  "Edit": "Claude wants to edit this file:", "Write": "Claude wants to write this file:",
+                  "WebFetch": "Claude wants to open this page:", "ExitPlanMode": "Claude has a plan:"}
+        if name in ("Bash", "PowerShell"):
+            detail = str(args.get("command", ""))
+        elif name == "Edit":
+            detail = f"{args.get('file_path')}\n\n– {args.get('old_string', '')}\n\n+ {args.get('new_string', '')}"
+        elif name == "Write":
+            detail = f"{args.get('file_path')}\n\n{args.get('content', '')}"
+        elif name == "ExitPlanMode":
+            detail = str(args.get("plan", ""))
+        else:
+            detail = json.dumps(args, indent=2, ensure_ascii=False)
+        self.ask_label(titles.get(name, f"Claude wants to use {tool_line(name, {})}:"))
+        box = tk.Text(self.ask_frame, height=min(12, max(2, detail.count("\n") + 1 + len(detail) // 90)),
+                      font=("Consolas", 9), wrap="word", relief="solid", bd=1, padx=6, pady=4)
+        box.insert("1.0", detail)
+        box.configure(state="disabled")
+        box.pack(fill="x", padx=10)
+        plan = name == "ExitPlanMode"
+        self.ask_buttons(("Go ahead" if plan else "Allow", lambda: self.reply({"behavior": "allow", "updatedInput": args})),
+                         ("Keep planning" if plan else "Don't allow", lambda: self.reply(
+                             {"behavior": "deny", "message": "The user said no to this. Ask them what they'd like instead."})))
+
+    def ask_label(self, text):
+        tk.Label(self.ask_frame, text=text, bg=CREAM, font=("Tahoma", 9, "bold"), anchor="w", justify="left",
+                 wraplength=max(300, self.body.winfo_width() - 40)).pack(fill="x", padx=10, pady=(8, 3))
+
+    def ask_buttons(self, *buttons):
+        row = tk.Frame(self.ask_frame, bg=CREAM)
+        row.pack(fill="x", padx=10, pady=8)
+        for label, command in buttons:
+            tk.Button(row, text=label, font=("Tahoma", 9), padx=10, command=command).pack(side="left", padx=(0, 6))
+
+    def show_questions(self, args):
+        picks = []
+        for q in args["questions"]:
+            self.ask_label(q.get("question", ""))
+            several, chosen, other = bool(q.get("multiSelect")), tk.StringVar(self.win), tk.StringVar(self.win)
+            boxes = []
+            for option in q.get("options", []):
+                label = option.get("label", "")
+                shown = label + (f"  –  {option['description']}" if option.get("description") else "")
+                look = dict(text=shown, bg=CREAM, activebackground=CREAM, font=("Tahoma", 9), anchor="w", justify="left",
+                            wraplength=max(280, self.body.winfo_width() - 70))
+                if several:
+                    ticked = tk.BooleanVar(self.win)
+                    boxes.append((label, ticked))
+                    tk.Checkbutton(self.ask_frame, variable=ticked, **look).pack(fill="x", padx=10)
+                else:
+                    tk.Radiobutton(self.ask_frame, variable=chosen, value=label, tristatevalue="\0", **look).pack(fill="x", padx=10)
+            row = tk.Frame(self.ask_frame, bg=CREAM)
+            row.pack(fill="x", padx=14)
+            tk.Label(row, text="Or type your own:", bg=CREAM, font=("Tahoma", 9)).pack(side="left")
+            tk.Entry(row, textvariable=other, font=("Tahoma", 9)).pack(side="left", fill="x", expand=True, padx=6)
+            picks.append((q.get("question", ""), chosen, boxes, other))
+
+        def answer():
+            answers = {}
+            for question, chosen, boxes, other in picks:
+                words = [label for label, ticked in boxes if ticked.get()] + [chosen.get(), other.get().strip()]
+                if not boxes and other.get().strip():
+                    words = [other.get().strip()]
+                answers[question] = ", ".join(w for w in words if w)
+            if all(answers.values()):
+                self.reply({"behavior": "allow", "updatedInput": {**args, "answers": answers}})
+            else:
+                self.state_label.configure(text="Pick an answer for each question first")
+        self.ask_buttons(("Answer", answer), ("Skip", lambda: self.reply(
+            {"behavior": "deny", "message": "The user skipped the question."})))
+
+    def reply(self, response):
+        request_id, _, turn = self.current.asks.pop(0)
+        turn.answer(request_id, response)
+        self.show()
+        self.fill_tree()
+
+    def shut_down(self):
+        for c in self.conversations:
+            if c.turn:
+                c.turn.stopped = True
+                c.turn.kill()

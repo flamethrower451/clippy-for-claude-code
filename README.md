@@ -1,0 +1,62 @@
+# Clippy for Claude Code
+
+The Office paperclip, back on your Windows desktop and acting out what [Claude Code](https://claude.com/claude-code) is doing. He reads when Claude reads, types when it types, and tells you when it needs you.
+
+![Clippy's moves](All%20of%20Clippys%20moves.gif)
+
+## What he does
+
+- **Acts out Claude's work** across all your sessions. There is only ever one Clippy; they take turns.
+- **Tells you when you're needed.** Badges on his corner count approvals (red `!`), questions (amber `?`) and finished tasks (green tick). Click one to go there.
+- **Shows what is left of your limits**: two small batteries for the 5-hour and weekly limits. Click them for reset times.
+- **Chats.** Click him to read and continue your conversations, sorted into projects, with permission questions shown in the window. Light or dark.
+- **Starts fresh cheaply.** He sums up long conversations in a README, on your PC, so a new one can carry on without re-reading everything.
+- **Uploads a project to GitHub**, by having Claude prepare it and ask you before anything goes up.
+- Puts headphones on when music plays, and a Santa hat in December.
+
+Watching costs no usage: he only reads files Claude Code already keeps on your PC. Sending messages in his chat uses your Claude plan as normal.
+
+## What you need
+
+- Windows 10 or 11
+- [Python 3.12 or newer](https://www.python.org/downloads/) (tick **Add python.exe to PATH** when installing)
+- Claude Code: the Claude desktop app's Code tab, or the command line version
+
+## Install
+
+1. On this page, click **Code**, then **Download ZIP**, and unzip it somewhere he can stay.
+2. Double-click **Install Clippy.bat**. It gets Pillow (the picture library he draws with), adds his small add-on to Claude Code, and starts him.
+
+After that, he starts by himself with Claude Code, or from **Start Clippy.bat**. If you move his folder, run the installer again.
+
+To send messages from his chat, click **Sign in** in it once. Claude Code handles the sign-in; Clippy never sees it.
+
+## Using him
+
+- **Click** to chat, **drag** to move him, **right-click** for the menu and **Settings...**
+- In the chat, drag conversations onto a project, or right-click a project to start a new chat from its notes, hide older chats, rename it or upload it.
+- **Goodbye** in his menu sends him away until you start him again.
+
+## Remove
+
+Run `python setup.py --remove` in his folder, choose **Goodbye** in his menu, then delete the folder.
+
+## Privacy
+
+He reads your Claude Code conversations from `~/.claude` and sends them nowhere. His settings (`clippy.json`), notes and chats stay on your PC and are left out of git. The READMEs he makes quote what you typed, so look before sharing a project's `notes` folder.
+
+## How it fits together
+
+| File | What it is |
+| --- | --- |
+| `clippy.pyw` | Clippy himself: watches sessions, picks moves, draws the balloon, badges and batteries |
+| `chat.py` | The chat window |
+| `notes.py` | Sums up conversations without using Claude |
+| `music.py` | Notices when a music app is making sound; add yours to `PLAYERS` |
+| `mod/` | The Claude Code add-on. It listens for "waiting", "finished" and limit readings, and adds nothing to requests |
+| `make_animations.py`, `make_preview.py` | Build the added moves and the preview (these need numpy) |
+| `art/`, `sheets/` | The original sprites, and the added ones |
+
+## Credits
+
+A fan project, not affiliated with or endorsed by Microsoft or Anthropic. Clippy (Clippit) and his original artwork belong to Microsoft.

@@ -1,0 +1,11 @@
+# yours alone: settings, live state, chats and notes
+clippy.json
+link/
+chats/
+notes/
+projects/
+__pycache__/
+*.pyc
+# written by Claude Code for editors
+mod/.claude-plugin/types/
+mod/tsconfig.json

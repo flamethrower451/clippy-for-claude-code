@@ -1,0 +1,1 @@
+{ "name": "clippy", "version": "0.1.0", "description": "Lets the desktop Clippy see when Claude is busy, waiting or finished, and what is left of the plan limits. Only listens: adds nothing to requests." }
