@@ -29,6 +29,11 @@ HERE = Path(__file__).resolve().parent
 NO_PROJECT = "No project"
 BEIGE, BLUE, CREAM = "#ece9d8", "#1f5fd0", "#ffffe1"
 DARK = {BEIGE: "#26272b", CREAM: "#3a3524", BLUE: "#1b3f86", "#55553f": "#b9b9ae"}
+COLOURS = {  # for a project's bar: light mode, dark mode, and the dot in the menu
+    "Gold": ("#ffe08a", "#7a5c00", "#e0a800"), "Red": ("#ffc2bc", "#7d2620", "#d93a2f"), "Orange": ("#ffd0a3", "#7f4310", "#ea7a1c"),
+    "Green": ("#bfe8b8", "#22602f", "#2fa84a"), "Teal": ("#b0e6e2", "#155e5b", "#1f9e98"), "Blue": ("#bcd9ff", "#214a86", "#3f7fd6"),
+    "Purple": ("#dcc9fa", "#51338a", "#8a5cc2"), "Pink": ("#ffc9e3", "#7c2c58", "#d9569a"), "Grey": ("#d3d3d0", "#4a4c53", "#8d8f96"),
+}
 SIZES = {"Normal": 1.0, "Large": 1.25, "Extra large": 1.6}  # of everything in the window
 zoom = 1.0
 
@@ -152,6 +157,20 @@ class Sections:
                     return self.ids  # half written, or laid out differently; keep what was known
         self.stamp, self.at, self.ids = stamp, time.time(), ids - {None}
         return self.ids
+
+
+class FileOperation(ctypes.Structure):
+    _fields_ = [("window", ctypes.c_void_p), ("what", ctypes.c_uint), ("source", ctypes.c_void_p), ("target", ctypes.c_void_p),
+                ("flags", ctypes.c_ushort), ("aborted", ctypes.c_int), ("names", ctypes.c_void_p), ("title", ctypes.c_wchar_p)]
+
+
+def recycle(paths):
+    """Send files to the Recycle Bin. Windows asks first if something is too big for it."""
+    names = ctypes.create_unicode_buffer("\0".join(str(p) for p in paths) + "\0")
+    job = FileOperation(None, 3, ctypes.addressof(names), None, 0x4454)  # delete; undoable, quiet, but warn before a real delete
+    failed = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(job))
+    if failed or job.aborted:
+        raise OSError("Windows couldn't move it to the Recycle Bin.")
 
 
 def prompt_text(message):
@@ -529,6 +548,8 @@ class Chat:
         self.tree.tag_configure("unread", font=("Tahoma", pt(9), "bold"), foreground="#8db8ff" if self.dark else BLUE)
         self.tree.tag_configure("newest", background="#1d4a29" if self.dark else "#cdf0c8", foreground="#a9f0b4" if self.dark else "#14571f",
                                 font=("Tahoma", pt(9), "bold"))
+        for colour, (light, dark, _) in COLOURS.items():
+            self.tree.tag_configure("colour " + colour, background=dark if self.dark else light, foreground="white" if self.dark else "black")
         self.tree.tag_configure("bar", foreground="#55575f" if self.dark else "#b9b6a4", font=("Tahoma", pt(5)))
         self.tree.tag_configure("finished", foreground="#6fae7c" if self.dark else "#3f7d4c", font=("Tahoma", pt(9), "bold italic"))
         self.tree.tag_configure("finished chat", foreground="#7d7f86" if self.dark else "#8f8f86", font=("Tahoma", pt(8), "italic"))
@@ -554,6 +575,7 @@ class Chat:
         write.pack(side="bottom", fill="x", pady=5)
         self.button = tk.Button(write, text="Send", width=8, font=("Tahoma", pt(9), "bold"), command=self.send)
         self.button.pack(side="right", fill="y", padx=(5, 0))
+        tk.Button(write, text="\U0001F3A4", width=3, font=("Segoe UI Emoji", pt(12)), command=self.dictate).pack(side="right", fill="y", padx=(5, 0))
         self.entry = tk.Text(write, height=3, font=("Tahoma", pt(10)), wrap="word", relief="solid", bd=1, padx=6, pady=5, undo=True)
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<Return>", self.enter)
@@ -699,8 +721,12 @@ class Chat:
                        key=lambda g: -max([c.when for c in g[1]] + [made.get(g[0][0], 0)]))
         if self.config.get("by_name"):
             order.sort(key=lambda g: (g[0][0] == "~", [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", g[0][1].casefold())]))
+        hidden, starred = self.config.get("hidden", {}), self.config.get("starred", [])
+        order = [g for g in order if g[0][0] not in hidden or any(c.when > hidden[g[0][0]] or c.turn for c in g[1])
+                 or made.get(g[0][0], 0) > hidden[g[0][0]]]
+        order.sort(key=lambda g: g[0][0] not in starred)  # keeps the order within each half
         latest = max((c for _, members in order for c in members), key=lambda c: c.when, default=None)
-        rows, self.nodes = [], {}
+        rows, self.nodes, colours = [], {}, self.config.get("colours", {})
 
         def row(parent, c, tag, extra=""):
             node = "c:" + str(c.sid or id(c))
@@ -716,7 +742,8 @@ class Chat:
             real, tucked = key != "~", key in self.config.get("tucked", [])
             seen = [c for i, c in enumerate(members) if not (real and tucked and i) or c.asks or c.turn or c.unread or c is self.current]
             count = f"{len(seen)} of {len(members)}" if len(seen) < len(members) else len(members)
-            rows.append(("", "p:" + key, f" {name}  ({count})", ("project",), "p:" + key))
+            rows.append(("", "p:" + key, f" {'★ ' if key in starred else ''}{name}  ({count})",
+                         ("project", "colour " + colours[key]) if colours.get(key) in COLOURS else ("project",), "p:" + key))
             self.nodes["p:" + key] = members
             for c in seen:
                 newest = c is latest or c is members[0] and len(members) > 1
@@ -772,6 +799,87 @@ class Chat:
                 icons.project(key, self.names.get(key, ""), self.folders.get(key, key), size)
             self.pictures[icon] = ImageTk.PhotoImage(made, master=self.root)
         return self.pictures[icon]
+
+    def star(self, key):
+        starred = self.config.setdefault("starred", [])
+        if key in starred:
+            starred.remove(key)
+        else:
+            starred.append(key)
+        self.save()
+        self.fill_tree()
+
+    def hide_project(self, key):
+        """Off the list until something new happens in it."""
+        self.config.setdefault("hidden", {})[key] = time.time()
+        self.forget_project(key)
+
+    def delete_project(self, key):
+        name, chats = self.names.get(key, key), self.members.get(key, [])
+        if self.delete_chats(chats, f"the project \u201c{name}\u201d", project=True):
+            for kept in ("starred", "tucked"):
+                if key in self.config.get(kept, []):
+                    self.config[kept].remove(key)
+            self.config.get("colours", {}).pop(key, None)
+            icons.forget(key)
+            self.hide_project(key)
+
+    def delete_chats(self, chats, what, project=False):
+        """After asking, move conversations to the Recycle Bin. A project's own folder is never touched."""
+        busy = open_in_app(self.projects.parent)
+        if any(c.turn or c.sid in busy for c in chats):
+            messagebox.showinfo("Clippy", "A chat in there is open in the Claude app or still working. Close it there first, then try again.", parent=self.win)
+            return False
+        saved = [c for c in chats if c.path]
+        words = f"Delete {what}?\n\n"
+        if saved:
+            words += f"{len(saved)} chat{'s' if len(saved) != 1 else ''} will go to the Recycle Bin, and won't open in the Claude app any more."
+        if project:
+            words += "\nThe project's folder and the files in it stay where they are."
+        if not messagebox.askyesno("Clippy", words, icon="warning", default="no", parent=self.win):
+            return False
+        try:
+            if saved:
+                recycle([p for c in saved for p in (c.path, c.path.with_suffix("")) if p.exists()])
+        except OSError as error:
+            messagebox.showerror("Clippy", str(error), parent=self.win)
+            return False
+        self.conversations = [c for c in self.conversations if c not in chats]
+        for c in chats:
+            for kept in ("filed", "completed"):
+                self.config.get(kept, {}).pop(c.sid, None)
+        self.save()
+        self.fill_tree()
+        if self.current in chats:
+            self.select(Conversation(self.folder_of("~")))
+        return True
+
+    def dictate(self):
+        """Open Windows' own voice typing in the message box, as Windows key + H does."""
+        self.entry.focus_force()
+        self.win.update_idletasks()
+        for code, up in ((0x5B, 0), (0x48, 0), (0x48, 2), (0x5B, 2)):
+            ctypes.windll.user32.keybd_event(code, 0, up, 0)
+
+    def paint_project(self, key, colour):
+        colours = self.config.setdefault("colours", {})
+        colours.pop(key, None)
+        if colour:
+            colours[key] = colour
+        self.save()
+        if self.tree.selection() == ("p:" + key,):
+            self.tree.selection_remove("p:" + key)  # so the colour shows, not the selection
+        self.fill_tree()
+
+    def colour_choices(self, menu, key):
+        now = self.config.get("colours", {}).get(key)
+        for colour, (_, _, sign) in COLOURS.items():
+            if "ink " + colour not in self.pictures:
+                self.pictures["ink " + colour] = ImageTk.PhotoImage(icons.dot(round(20 * zoom), sign), master=self.root)
+            menu.add_command(label=f" {colour}" + ("  \u2713" if colour == now else ""), image=self.pictures["ink " + colour], compound="left",
+                             command=lambda colour=colour: self.paint_project(key, colour))
+        menu.add_separator()
+        menu.add_command(label="No colour", command=lambda: self.paint_project(key, None))
 
     def choose_icon(self, key):
         path = filedialog.askopenfilename(parent=self.win, title="Pick a picture for this project",
@@ -1072,8 +1180,15 @@ class Chat:
                 done = self.is_finished(target)
                 menu.add_separator()
                 menu.add_command(label="Move out of Completed" if done else "Move to Completed", command=lambda: self.finish(target, not done))
+                menu.add_command(label="Delete this chat…", command=lambda: self.delete_chats([target], f"the chat \u201c{target.title}\u201d"))
         elif node.startswith("p:"):
             key = node[2:]
+            ink = tk.Menu(menu, tearoff=False)
+            self.colour_choices(ink, key)
+            if key != "~":
+                menu.add_command(label="Remove star" if key in self.config.get("starred", []) else "Star (keeps it at the top)",
+                                 command=lambda: self.star(key))
+            menu.add_cascade(label="Colour", menu=ink)
             if key != "~" and any(c.path for c in self.members.get(key, target)):
                 menu.add_command(label="New chat here, from the project's notes", command=lambda: self.start_from_project(key))
                 menu.add_command(label="New empty chat here", command=lambda: self.select(Conversation(self.folder_of(key))))
@@ -1098,8 +1213,9 @@ class Chat:
                     menu.add_command(label="Use the automatic icon", command=lambda: self.reset_icon(key))
                 if os.path.isdir(self.folders.get(key, key)):
                     menu.add_command(label="Open its folder", command=lambda: os.startfile(self.folders.get(key, key)))
-                if any(p["folder"].lower() == key for p in self.config["projects"]):
-                    menu.add_command(label="Take off the list (deletes nothing)", command=lambda: self.forget_project(key))
+                menu.add_separator()
+                menu.add_command(label="Take off the list (deletes nothing)", command=lambda: self.hide_project(key))
+                menu.add_command(label="Delete project…", command=lambda: self.delete_project(key))
         else:
             menu.add_command(label="New project…", command=self.new_project)
         menu.tk_popup(e.x_root, e.y_root)
