@@ -39,6 +39,7 @@ COLOURS = {  # for a project's bar: light mode, dark mode, and the dot in the me
     "Purple": ("#dcc9fa", "#51338a", "#8a5cc2"), "Pink": ("#ffc9e3", "#7c2c58", "#d9569a"), "Grey": ("#d3d3d0", "#4a4c53", "#8d8f96"),
 }
 SIZES = {"Normal": 1.0, "Large": 1.25, "Extra large": 1.6}  # of everything in the window
+ICON_SIZES = {"Small": 19, "Medium": 26, "Large": 34, "Huge": 46}  # of the projects' pictures, whatever size the text is
 zoom = 1.0
 
 
@@ -625,6 +626,16 @@ class Chat:
         self.pictures, self.spots = {}, {}
         self.restyle()
 
+    def icon_size(self):
+        """Of a project's picture; never smaller than suits the text."""
+        return round(max(19 * zoom, ICON_SIZES.get(self.config.get("icon_size"), ICON_SIZES["Medium"])) * self.root.winfo_fpixels("1i") / 96)
+
+    def set_icon_size(self, name):
+        self.config["icon_size"] = name
+        self.save()
+        self.pictures, self.spots = {}, {}
+        self.restyle()
+
     def set_order(self, by_name):
         self.config["by_name"] = by_name
         self.save()
@@ -663,7 +674,7 @@ class Chat:
                 style.element_create("Clippy." + part, "from", "clam")
         tree, bar = ("Dark.Clippy.Treeview", "Dark.Clippy.Vertical.TScrollbar") if self.dark else ("Clippy.Treeview", "Vertical.TScrollbar")
         bar_style = bar
-        style.configure(tree, font=("Tahoma", pt(9)), rowheight=round(25 * k))
+        style.configure(tree, font=("Tahoma", pt(9)), rowheight=max(round(25 * k), self.icon_size() + round(6 * k / zoom)))
         if self.dark:
             style.layout(tree, [("Clippy.Treeview.field", {"sticky": "nswe", "children": [("Treeview.treearea", {"sticky": "nswe"})]})])
             style.configure(tree, background=PAGE, fieldbackground=PAGE, foreground=INK, bordercolor="#44464d",
@@ -1059,13 +1070,14 @@ class Chat:
             elif icon in ("dot", "blank"):
                 made = icons.dot(size, icons.GREEN if icon == "dot" else None)
             else:
-                made = icons.project(key, self.names.get(key, ""), self.folders.get(key, key), size)
+                made = icons.project(key, self.names.get(key, ""), self.folders.get(key, key), self.icon_size())
+                size = max(size, round(made.height * 0.7))
             for badge in badges:
                 kind, count = badge.split()
                 pill = self.draw_badge(kind, int(count), size / 27, smooth=True)
-                wider = Image.new("RGBA", (made.width + 3 + pill.width, size))
+                wider = Image.new("RGBA", (made.width + 3 + pill.width, made.height))
                 wider.paste(made, (0, 0))
-                wider.paste(pill, (made.width + 3, (size - pill.height) // 2))
+                wider.paste(pill, (made.width + 3, (made.height - pill.height) // 2))
                 self.spots.setdefault(icon, []).append((made.width + 3, wider.width, kind))
                 made = wider
             self.pictures[icon] = ImageTk.PhotoImage(made, master=self.root)

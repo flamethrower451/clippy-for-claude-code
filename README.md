@@ -62,7 +62,7 @@ To send messages from his chat, click **Sign in** in it once. Claude Code handle
 - **Star** a project to keep it at the top. **Delete project...** moves its chats to the Recycle Bin and never touches its folder.
 - The microphone button opens Windows' voice typing, which sends your voice to Microsoft. It isn't the Claude app's dictation and may not work as well, so check the text before sending.
 - Give a project's bar a colour, so the important ones stand out: right-click it, **Colour**.
-- **Sort** puts projects in A to Z or newest order. **Settings...** has bigger sizes for the chat's text and icons.
+- **Sort** puts projects in A to Z or newest order. **Settings...** has bigger sizes for the text, and separate ones for the project icons.
 - The newest chat in each project is green. Right-click a project to choose its icon; otherwise he uses the one in its folder, or a letter.
 - **Completed**, at the bottom, holds chats you are done with. Drag them there or right-click them. It also follows a sidebar section called Completed, Finished, Done or Resolved in the Claude app.
 - **Goodbye** in his menu sends him away until you start him again.

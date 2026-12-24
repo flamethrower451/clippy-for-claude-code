@@ -28,7 +28,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
 import music
 import updater
-from chat import SIZES, Chat
+from chat import ICON_SIZES, SIZES, Chat
 
 HERE = Path(__file__).resolve().parent
 ART = HERE / "art"  # the original sprites
@@ -1150,7 +1150,8 @@ class Clippy:
         add.pack(anchor="w", pady=(4, 0))
         box = section("Chat window")
         for label, names, now, act in (
-                ("Size of text and icons:", list(SIZES), self.config.get("chat_size") or "Normal", self.chat.set_size),
+                ("Size of text:", list(SIZES), self.config.get("chat_size") or "Normal", self.chat.set_size),
+                ("Size of project icons:", list(ICON_SIZES), self.config.get("icon_size") or "Medium", self.chat.set_icon_size),
                 ("Projects in order of:", ["Newest", "A to Z"], "A to Z" if self.config.get("by_name") else "Newest",
                  lambda name: self.chat.set_order(name == "A to Z"))):
             row = ttk.Frame(box)

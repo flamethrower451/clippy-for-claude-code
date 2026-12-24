@@ -23,6 +23,8 @@ def fit(path, size):
         if im.width * im.height > 60_000_000:
             raise ValueError("that picture is too big")
         im = im.convert("RGBA")
+    seen = im.getchannel("A").point(lambda a: 255 if a > 16 else 0).getbbox()  # without the empty space around it
+    im = im.crop(seen) if seen else im
     return ImageOps.pad(im, (size, size), Image.Resampling.LANCZOS, color=(0, 0, 0, 0))
 
 
