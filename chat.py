@@ -25,6 +25,7 @@ from PIL import Image, ImageTk
 import built
 import dock
 import icons
+import ideas
 import notes
 import search
 
@@ -398,6 +399,7 @@ class Chat:
         self.working, self.bars, self.glowing = set(), {}, False
         self.spots = {}  # where the badges are in a heading's picture
         self.badges = {}  # session -> (kind, what Clippy knows about it): the same ones as on his corner
+        self.ideas = ideas.Ideas(self)
         self.pump()
 
     # what Clippy should act out
@@ -497,6 +499,8 @@ class Chat:
             self.root.after(150, lambda: self.text.winfo_exists() and self.text.see("end"))
         if not shown:
             self.win.withdraw()
+        if keep:
+            self.ideas.redraw()
 
     @property
     def list_only(self):
@@ -647,7 +651,7 @@ class Chat:
             win.geometry("{}x{}+{}+{}".format(*self.dock.beside(self.dock_width())))
         else:
             win.geometry(f"{size}+{x}+{y}" if on_screen else size)
-        win.minsize(1, 1) if self.docked else win.minsize(round((270 if self.list_only else 620) * zoom ** 1.3), round((300 if self.list_only else 400) * zoom))
+        win.minsize(1, 1) if self.docked else win.minsize(round((300 if self.list_only else 620) * zoom ** 1.3), round((300 if self.list_only else 400) * zoom))
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
         win.bind("<FocusIn>", lambda e: self.seen())
@@ -705,10 +709,11 @@ class Chat:
         bar = tk.Frame(left, bg=BEIGE)
         bar.pack(fill="x", pady=(0, 5))
         tk.Button(bar, text="New chat", font=("Tahoma", pt(9)), command=self.new_chat).pack(side="left")
-        tk.Button(bar, text="New project…", font=("Tahoma", pt(9)), command=self.new_project).pack(side="left", padx=5)
+        tk.Button(bar, text="New project…", font=("Tahoma", pt(9)), command=self.new_project).pack(side="left", padx=3)
         self.sort_button = tk.Button(bar, text="Sort: A–Z" if self.config.get("by_name") else "Sort: newest", font=("Tahoma", pt(9)),
                                      command=lambda: self.set_order(not self.config.get("by_name")))
         self.sort_button.pack(side="left")
+        tk.Button(bar, text="Ideas", font=("Tahoma", pt(9)), command=self.ideas.open).pack(side="left", padx=(3, 0))
         line = tk.Frame(left, bg=BEIGE)
         line.pack(fill="x", pady=(0, 5))
         tk.Label(line, text="Search", bg=BEIGE, font=("Tahoma", pt(9))).pack(side="left", padx=(0, 5))
@@ -1196,16 +1201,16 @@ class Chat:
             self.select(Conversation(self.folder_of("~")))
         return True
 
-    def dictate(self):
-        """Open Windows' own voice typing in the message box, as Windows key + H does."""
+    def dictate(self, box=None):
+        """Open Windows' own voice typing in the message box, or another one, as Windows key + H does."""
         if not self.config.get("mic_noted"):
             if not messagebox.askokcancel("Clippy", "This is Windows' voice typing, not the dictation in the Claude app. It may not work as well, "
                                           "especially with names and coding words, so check the text before you send it.\n\n"
-                                          "Windows sends your voice to Microsoft to turn it into text.\n\nI'll only say this once.", parent=self.win):
+                                          "Windows sends your voice to Microsoft to turn it into text.\n\nI'll only say this once.", parent=box or self.win):
                 return
             self.config["mic_noted"] = True
             self.save()
-        self.entry.focus_force()
+        (box or self.entry).focus_force()
         self.win.update_idletasks()
         for code, up in ((0x5B, 0), (0x48, 0), (0x48, 2), (0x5B, 2)):
             ctypes.windll.user32.keybd_event(code, 0, up, 0)
@@ -1318,12 +1323,14 @@ class Chat:
             self.new_project(c, found)
         self.run_quietly(lambda: built.folder_of(c.path) if c.path else [], then)
 
-    def new_project(self, moving=None, found=None):
-        """Ask for a name and a folder; `moving` is a conversation to put in it, `found` folders it worked in."""
+    def new_project(self, moving=None, found=None, called="", over=None, then=None):
+        """Ask for a name and a folder; `moving` is a conversation to put in it, `found` folders it worked in.
+        `called` is a name to suggest, `over` the window that asked, and `then(name, folder)` runs once it is made."""
         base = self.config.get("projects_in") or next((p for p in (HERE.anchor + "Dev",) if os.path.isdir(p)), str(HERE / "projects"))
-        box = tk.Toplevel(self.win, bg=BEIGE, padx=14, pady=12)
+        over = over or self.win
+        box = tk.Toplevel(over, bg=BEIGE, padx=14, pady=12)
         box.title("Make a project from this chat" if moving else "New project")
-        box.transient(self.win)
+        box.transient(over)
         box.resizable(False, False)
         name, folder, own, given = tk.StringVar(box), tk.StringVar(box, base), [], [""]
         several, ticks = tk.BooleanVar(box, False), []
@@ -1379,8 +1386,11 @@ class Chat:
             if several.get() and not also:
                 hint.configure(text="Tick at least one folder it covers.")
                 return None
+            made = " ".join(name.get().split()), os.path.normpath(folder.get())
             if self.add_project(name.get(), folder.get(), moving, box, also):
                 box.destroy()
+                if then:
+                    then(*made)
 
         name.trace_add("write", follow)
         font = ("Tahoma", pt(9))
@@ -1419,6 +1429,7 @@ class Chat:
                 together()  # no folder stands out
             elif top:
                 use(top[0])
+        name.set(called or name.get())
         explain()
         row = tk.Frame(box, bg=BEIGE)
         row.grid(row=30, column=0, columnspan=3, sticky="e", pady=(10, 0))
@@ -1428,8 +1439,9 @@ class Chat:
         box.bind("<Escape>", lambda e: (box.destroy(), "break")[1])
         if self.dark:
             darken(box)
-        box.geometry(f"+{self.win.winfo_rootx() + 80}+{self.win.winfo_rooty() + 80}")
+        box.geometry(f"+{over.winfo_rootx() + 80}+{over.winfo_rooty() + 80}")
         entry.focus_set()
+        entry.selection_range(0, "end")
         return box
 
     def add_project(self, name, folder, moving=None, parent=None, also=()):
@@ -2024,6 +2036,8 @@ class Chat:
         self.fill_tree()
 
     def shut_down(self):
+        if self.ideas.is_open():
+            self.ideas.close()
         if self.docked:
             self.dock.let_go()
         for c in self.conversations:

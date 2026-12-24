@@ -12,6 +12,7 @@ Microsoft's Office paperclip, back on your Windows desktop and acting out what [
 - **Shows what is left of your limits**: two small batteries for the 5-hour and weekly limits. Click them for reset times.
 - **Chats.** Click him to read and continue your conversations, with permission questions shown in the window. Light or dark, in three sizes.
 - **Keeps your projects tidy.** Icons for each project, the newest chat in green, A to Z or newest order, and a Completed area for chats you are done with. He can make a project out of a chat by finding the folder the app was built in, even when it covers several.
+- **Keeps your ideas.** Write them down, then copy one, start a chat with it in any project, or make a new project from it.
 - **Starts fresh cheaply.** He sums up long conversations in a README, on your PC, so a new one can carry on without re-reading everything.
 - **Uploads a project to GitHub**, by having Claude prepare it and ask you before anything goes up.
 - Puts headphones on when music plays, from Spotify, YouTube Music, browsers and most players. Add any other app in **Settings...**. He also wears a Santa hat in December.
@@ -57,6 +58,7 @@ To send messages from his chat, click **Sign in** in it once. Claude Code handle
 - **Search** finds words in all your chats and marks the projects that have them. It keeps a small text copy on your PC to stay quick.
 - With the chat hidden, **Stick to Claude** fixes the list to the side of the Claude window. They move, resize and minimise together, and you can drag both by the top of the list.
 - The same **!**, **?** and tick badges as on Clippy's corner show beside projects and chats. Click one to go there.
+- **Ideas** opens your notes (also in his right-click menu). They save as you type. **Use in a project...** starts a new chat with the idea typed in, and **New project...** makes a project from it. Nothing is sent until you send it.
 - **Star** a project to keep it at the top. **Delete project...** moves its chats to the Recycle Bin and never touches its folder.
 - The microphone button opens Windows' voice typing, which sends your voice to Microsoft. It isn't the Claude app's dictation and may not work as well, so check the text before sending.
 - Give a project's bar a colour, so the important ones stand out: right-click it, **Colour**.
@@ -75,7 +77,7 @@ Run `python setup.py --remove` in his folder, choose **Goodbye** in his menu, th
 
 ## Privacy
 
-He reads your Claude Code conversations from `~/.claude` and sends them nowhere. His settings (`clippy.json`), notes and chats stay on your PC and are left out of git. The READMEs he makes quote what you typed, so look before sharing a project's `notes` folder.
+He reads your Claude Code conversations from `~/.claude` and sends them nowhere. His settings (`clippy.json`), ideas (`ideas.json`), notes and chats stay on your PC and are left out of git. The READMEs he makes quote what you typed, so look before sharing a project's `notes` folder.
 
 ## How it fits together
 
@@ -84,6 +86,7 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 | `clippy.pyw` | Clippy himself: watches sessions, picks moves, draws the balloon, badges and batteries |
 | `chat.py` | The chat window |
 | `built.py` | Works out which folder a chat's project is in |
+| `ideas.py` | The ideas window |
 | `icons.py` | The pictures beside projects |
 | `notes.py` | Sums up conversations without using Claude |
 | `music.py` | Notices when a music app is making sound; add yours to `PLAYERS` |

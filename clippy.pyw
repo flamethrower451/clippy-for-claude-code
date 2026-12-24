@@ -872,6 +872,7 @@ class Clippy:
         self.size = tk.DoubleVar(value=float(self.scale))
         self.menu = menu = tk.Menu(root, tearoff=0)
         menu.add_command(label="Chat with Claude", command=lambda: self.chat.open())
+        menu.add_command(label="Ideas\u2026", command=self.open_ideas)
         menu.add_command(label="Bring up the Claude app", command=self.show_claude)
         menu.add_command(label="What do my moves mean?", command=lambda: messagebox.showinfo("Clippy", MEANINGS))
         menu.add_command(label="Settings\u2026", command=self.open_settings)
@@ -909,6 +910,11 @@ class Clippy:
         self.watch()
         self.listen()
         self.tick()
+
+    def open_ideas(self):
+        if self.chat.win is None:
+            self.chat.open()
+        self.chat.ideas.open()
 
     # position and settings
     def screen(self):

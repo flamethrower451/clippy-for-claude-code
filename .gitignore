@@ -2,6 +2,8 @@
 clippy.json
 link/
 chats/
+ideas*.json
+ideas.tmp
 notes/
 projects/
 __pycache__/
