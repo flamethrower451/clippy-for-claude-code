@@ -1338,7 +1338,8 @@ class Chat:
     def new_project(self, moving=None, found=None, called="", over=None, then=None):
         """Ask for a name and a folder; `moving` is a conversation to put in it, `found` folders it worked in.
         `called` is a name to suggest, `over` the window that asked, and `then(name, folder)` runs once it is made."""
-        base = self.config.get("projects_in") or next((p for p in (HERE.anchor + "Dev",) if os.path.isdir(p)), str(HERE / "projects"))
+        base = self.config.get("projects_in") or next((p for p in (HERE.anchor + "Dev",) if os.path.isdir(p)),
+                                                           str(Path.home() / "Clippy projects" if (HERE / "python").is_dir() else HERE / "projects"))
         over = over or self.win
         box = tk.Toplevel(over, bg=BEIGE, padx=14, pady=12)
         box.title("Make a project from this chat" if moving else "New project")

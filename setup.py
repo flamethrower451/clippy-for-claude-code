@@ -4,7 +4,9 @@
     python setup.py --remove   take the add-on out of Claude Code
 """
 import importlib.util
+import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +20,29 @@ def claude(exe, *args):
     return done.returncode == 0, (done.stdout + done.stderr).strip()
 
 
+def other_copy():
+    """The folder of another Clippy that Claude Code is connected to, if there is one."""
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        known = json.loads((base / "plugins" / "known_marketplaces.json").read_text("utf-8"))
+        folder = Path(known[ADD_ON.split("@")[1]]["source"]["path"]).parent
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None if os.path.normcase(folder) == os.path.normcase(HERE) else folder
+
+
+def bring_over(old):
+    """Settings, ideas, notes and icons from the Clippy there was before. Copies only, and never over ones that are here."""
+    for name in ("clippy.json", "ideas.json", "notes", "icons"):
+        if (old / name).is_file() and not (HERE / name).exists():
+            shutil.copyfile(old / name, HERE / name)
+        elif (old / name).is_dir() and not (HERE / name).exists():
+            shutil.copytree(old / name, HERE / name)
+
+
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     if sys.platform != "win32":
         return "Clippy only works on Windows."
     if sys.version_info < (3, 12):
@@ -35,19 +59,25 @@ def main():
         return f"His pictures are missing from {HERE / 'art' / 'sheets'}. See README.md."
 
     from chat import find_claude
-    exe = find_claude()
+    exe, old = find_claude(), other_copy()
     if not exe:
-        print("Claude Code was not found. Clippy will still start; run this again once Claude Code is installed.")
+        print("NOTE: I couldn't find Claude Code on this PC. Clippy still works, but he has nothing to watch until you have it. "
+              "Run this setup again once it's installed.")
+    elif remove and old:
+        print("Claude Code is connected to another copy of Clippy, so that is left alone.")
     elif remove:
         print(claude(exe, "uninstall", ADD_ON)[1])
         print(claude(exe, "marketplace", "remove", ADD_ON.split("@")[1])[1])
         return None
     else:
         print("Adding his add-on to Claude Code...")
+        if old:
+            bring_over(old)
+            claude(exe, "marketplace", "remove", ADD_ON.split("@")[1])
         claude(exe, "marketplace", "add", str(HERE / "mod"))  # says no when it is there already, which is fine
         worked, said = claude(exe, "install", ADD_ON, "--scope", "user")
         if not worked and "already" not in said.lower():
-            print(f"That did not work, so the batteries and approval badges may lag behind. Claude Code said:\n{said}")
+            print(f"NOTE: His add-on could not be added, so the batteries and approval badges may lag behind. Claude Code said:\n{said}")
     if not remove and "--no-start" not in sys.argv:
         os.startfile(HERE / "Start Clippy.bat")
         print("Done. Clippy is on your desktop. Click him to chat, right-click him for his menu.")

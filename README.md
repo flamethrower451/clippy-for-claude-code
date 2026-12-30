@@ -25,20 +25,26 @@ Watching costs no usage: he only reads files Claude Code already keeps on your P
 
 *The conversations in these pictures are made up.*
 
-## What you need
+## Install
 
-- Windows 10 or 11
-- [Python 3.12 or newer](https://www.python.org/downloads/) (tick **Add python.exe to PATH** when installing)
-- Claude Code: the Claude desktop app's Code tab, or the command line version
+1. Download **[Clippy-Setup.exe](https://github.com/flamethrower451/clippy-for-claude-code/releases/latest/download/Clippy-Setup.exe)** (about 137 MB, mostly his animations).
+2. Open it and press **Install**. Everything he needs is included, Python too, and it doesn't ask for administrator rights.
+3. If Claude is open, close it and open it again.
+
+Windows may say **"Windows protected your PC"**, because the setup isn't signed with a paid certificate. Press **More info**, then **Run anyway**. If you'd rather not, use the ZIP below: it's the same Clippy, and `installer/` holds the code the setup is made from.
+
+You need 64-bit Windows 10 or 11, and Claude Code: the Claude desktop app's Code tab, or the command line version. Installed Claude Code after Clippy? Run the setup once more.
 
 ## What's in the download
 
 - Clippy himself, with his original moves plus added ones: sipping coffee, typing, getting mail, dancing to music, hanging on when you drag him, and a Christmas set
-- The chat window, the settings window and the installer
+- The chat window, the settings window and the setup
 - His small Claude Code add-on, which is what makes the batteries and approval badges quick
 - The scripts that built the added moves, if you want to make your own
 
-## Install
+## Install from the ZIP instead
+
+This way needs [Python 3.12 or newer](https://www.python.org/downloads/) (tick **Add python.exe to PATH** when installing).
 
 1. On this page, click **Code**, then **Download ZIP**, and unzip it somewhere he can stay.
 2. Double-click **Install Clippy.bat**. It gets Pillow (the picture library he draws with), adds his small add-on to Claude Code, and starts him.
@@ -73,7 +79,9 @@ Right-click him, **Settings...**, **Check for updates**. He only looks when you 
 
 ## Remove
 
-Run `python setup.py --remove` in his folder, choose **Goodbye** in his menu, then delete the folder.
+Used the setup? Remove **Clippy for Claude Code** in Windows' **Settings > Apps > Installed apps**. Your ideas, notes and settings stay unless you tick the box.
+
+Used the ZIP? Run `python setup.py --remove` in his folder, choose **Goodbye** in his menu, then delete the folder.
 
 ## Privacy
 
@@ -93,6 +101,7 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 | `mod/` | The Claude Code add-on. It listens for "waiting", "finished" and limit readings, and adds nothing to requests |
 | `search.py`, `dock.py` | Search, and sticking to the Claude window |
 | `updater.py` | Gets a new version from GitHub when you ask |
+| `installer/` | Makes `Clippy-Setup.exe`: run `python installer/build.py` |
 | `make_animations.py`, `make_preview.py` | Build the added moves and the preview (these need numpy) |
 | `art/`, `sheets/` | The original sprites, and the added ones |
 
@@ -101,5 +110,7 @@ He reads your Claude Code conversations from `~/.claude` and sends them nowhere.
 The code is under the [MIT licence](LICENSE): fork it, change it and share it. That does **not** cover the pictures (`art/`, `sheets/`, the icon and the preview), which are Microsoft's Clippy or built from him.
 
 ## Credits
+
+`Clippy-Setup.exe` includes [Python](https://www.python.org/) and [Pillow](https://python-pillow.github.io/), each under its own licence, which is in his `python` folder.
 
 **Clippy (Clippit) and his original artwork were created for Microsoft Office and belong to Microsoft.** The added moves here are built from that artwork. This is a free, unofficial fan project, not affiliated with, sponsored or endorsed by Microsoft or Anthropic. If you hold rights to anything here and want it taken down, please open an issue.
