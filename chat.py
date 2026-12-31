@@ -6,6 +6,7 @@ questions shown in the window. It never reads or stores your sign-in; Claude Cod
 """
 import ctypes
 import json
+import mmap
 import math
 import os
 import queue
@@ -276,6 +277,22 @@ class Conversation:
         return cwd.lower(), os.path.basename(cwd) or cwd
 
 
+def moved_to(path):
+    """The folder a conversation's file is filed under now, when it began in another one."""
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        at = len(data)
+        for _ in range(500):  # shortcut: gives up after 500 mentions of other folders, raise it if a moved chat is still misplaced
+            at = data.rfind(b'"cwd":"', 0, at)
+            if at < 0:
+                return None
+            try:
+                cwd = json.loads(data[at + 6:data.find(b'"', at + 7) + 1])
+            except ValueError:
+                continue
+            if re.sub(r"[^A-Za-z0-9]", "-", cwd) == path.parent.name:
+                return cwd
+
+
 def read_info(path):
     """A conversation's folder and title, from the start and end of its file."""
     with open(path, "rb") as f:
@@ -303,6 +320,8 @@ def read_info(path):
                 cwd = e["cwd"]
         if not first and e.get("type") == "user" and not e.get("isMeta") and not e.get("isSidechain"):
             first = prompt_text(e.get("message") or {})
+    if first_cwd and not cwd:
+        cwd = moved_to(path)
     if custom == "Untitled session":
         custom = None
     title = custom or auto or first
@@ -898,7 +917,7 @@ class Chat:
         for path, (size, (cwd, title), when) in found.items():
             c = by_id.get(path.stem)
             if c:
-                c.path, c.when, c.title, c.cwd = path, when, title or c.title, c.cwd or cwd
+                c.path, c.when, c.title, c.cwd = path, when, title or c.title, cwd or c.cwd
             elif title and cwd:
                 kept.append(Conversation(cwd, path.stem, path, title, when))
         self.conversations = kept
